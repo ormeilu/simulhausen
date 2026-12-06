@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from simulhausen.config import get_config
 from simulhausen.types import (
@@ -20,6 +22,8 @@ from simulhausen.types import (
 )
 
 if TYPE_CHECKING:
+    from simulhausen.diff import ReportDiff
+    from simulhausen.policy import GateDecision
     from simulhausen.types import Message
 
 __all__ = [
@@ -33,6 +37,7 @@ __all__ = [
     "render_console",
     "serialize_records",
     "summarize",
+    "to_comment",
     "to_json",
     "to_markdown",
 ]
@@ -50,6 +55,7 @@ class ScenarioRecord:
 
     result: ScenarioResult
     test_id: str | None = None
+    provenance: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -68,6 +74,12 @@ class Collector:
 
     def add(self, result: ScenarioResult) -> None:
         self.records.append(ScenarioRecord(result=result, test_id=_current_test.get()))
+
+    def _record_provenance(self, result: ScenarioResult, provenance: dict[str, str]) -> None:
+        for record in reversed(self.records):
+            if record.result is result:
+                record.provenance = provenance
+                return
 
     def clear(self) -> None:
         self.records = []
@@ -269,13 +281,44 @@ def _criteria_count(result: ScenarioResult) -> str:
     return f"{len(result.passed_criteria)}/{len(result.verdicts)}"
 
 
-def render_console(records: list[ScenarioRecord]) -> None:
+def _gate_summary(gate: GateDecision) -> list[str]:
+    lines = list(gate.reasons)
+    if gate.pytest_exit_code_before_gate:
+        lines.append(f"Pytest exit code before gate: {gate.pytest_exit_code_before_gate}")
+    return [
+        *lines,
+        f"Verification: {gate.verified}/{gate.total} cases (min_verification={gate.min_verification:g})",
+        f"Ordinary scenarios: {gate.ordinary_passed}/{gate.ordinary_verified} verified cases passed "
+        f"(fail_below={gate.fail_below:g}, warn_below={gate.warn_below:g})",
+    ]
+
+
+def _case_lines(gate: GateDecision) -> list[str]:
+    lines = []
+    for case in gate.cases:
+        name = f"{case.test_id or '(outside pytest)'} / {case.name or '(no scenario recorded)'}"
+        priority = "critical" if case.critical else "ordinary"
+        lines.append(
+            f"{name} ({priority}): {case.status.upper()} ({case.reason}) "
+            f"[attempts: {case.passed} PASS, {case.failed} FAIL, {case.warned} WARN, {case.missing} missing; "
+            f"trial_pass_rate={case.trial_pass_rate:g}, min_judged_fraction={case.min_judged_fraction:g}]"
+        )
+    return lines
+
+
+def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None = None) -> None:
     """Final rich table plus a summary line (called from pytest_terminal_summary)."""
     from rich.console import Console
     from rich.markup import escape
     from rich.table import Table
 
     console = Console()
+    if gate is not None:
+        console.print(f"Suite gate: {gate.status.upper()}", style="bold")
+        for line in [*_gate_summary(gate), *_case_lines(gate)]:
+            console.print(line, markup=False, highlight=False)
+        if not records:
+            return
     stats = summarize(records)
     warn_title = f", WARN {stats.warned}" if stats.warned else ""
     table = Table(
@@ -381,7 +424,92 @@ def _ci_job_url() -> str:
     return ""
 
 
-def to_markdown(records: list[ScenarioRecord]) -> str:
+def _comment_id(value: str) -> str:
+    """Bound each user-controlled identifier, including node IDs with pytest parameter values."""
+    text = " ".join(value.split())
+    if len(text) > 80:
+        text = text[:79] + "…"
+    return f"<code>{_html_escape(text)}</code>"
+
+
+def _comment_attempt(attempt_id: str | None, artifact_dir: str | None) -> str:
+    if not attempt_id:
+        return ""
+    identifier = _comment_id(attempt_id)
+    if artifact_dir and (job := os.environ.get("CI_JOB_URL")) and (project := os.environ.get("CI_PROJECT_DIR")):
+        directory = Path(artifact_dir)
+        try:
+            relative = directory.resolve().relative_to(Path(project).resolve())
+        except ValueError:
+            pass
+        else:
+            url = f"{job.rstrip('/')}/artifacts/browse/{quote(relative.as_posix())}/"
+            return f" ([attempt {identifier}](<{url}>))"
+    return f" (attempt {identifier})"
+
+
+def to_comment(
+    records: list[ScenarioRecord], *, gate: GateDecision | None = None, comparison: ReportDiff | None = None
+) -> str:
+    """Compact CI comment containing counts and identifiers only. Link to the job for full evidence."""
+    counts = dict.fromkeys(ScenarioStatus, 0)
+    # Link a case to one observed nonpassing attempt, even if a later trial passed.
+    attempts: dict[tuple[str | None, str | None], ScenarioResult] = {}
+    for record in records:
+        status = record.result.status
+        counts[status] += 1
+        key = record.test_id, record.result.name
+        previous = attempts.get(key)
+        if status is not ScenarioStatus.PASS and (
+            previous is None or (status is ScenarioStatus.FAIL and previous.status is ScenarioStatus.WARN)
+        ):
+            attempts[key] = record.result
+    lines = [REPORT_MARKER]
+    if gate is not None:
+        lines += [
+            f"## Suite gate: {gate.status.upper()}",
+            "",
+            f"Verified {gate.verified}/{gate.total} cases (minimum {gate.min_verification:g}). "
+            f"Ordinary scenarios passed {gate.ordinary_passed}/{gate.ordinary_verified} "
+            f"(FAIL below {gate.fail_below:g}, WARN below {gate.warn_below:g}).",
+        ]
+        if gate.pytest_exit_code_before_gate:
+            lines.append(f"Pytest exit code before gate: {gate.pytest_exit_code_before_gate}")
+        # Critical rules are represented by their case decisions below. Suite-level reasons are static labels.
+        lines.extend(reason for reason in gate.reasons if not reason.startswith("Critical scenario "))
+        affected = {
+            (case.test_id, case.name): (
+                "Critical case unverified" if case.critical and case.status == "unverified" else case.reason
+            )
+            for case in sorted(gate.cases, key=lambda case: not case.critical)
+            if case.status != "pass"
+        }
+    else:
+        lines.append("## Simulation results")
+        affected = {key: attempt.status.value.upper() for key, attempt in attempts.items()}
+    lines += [
+        "",
+        f"Attempts: {counts[ScenarioStatus.PASS]} PASS, {counts[ScenarioStatus.FAIL]} FAIL, "
+        f"{counts[ScenarioStatus.WARN]} WARN.",
+        "",
+    ]
+    for (test_id, name), reason in list(affected.items())[:5]:
+        # A pytest parameter ID can contain the raw prompt or arguments supplied to the test.
+        public_id = test_id.partition("[")[0] if test_id else None
+        case_id = " / ".join(_comment_id(value) for value in (public_id, name) if value is not None)
+        attempt = attempts.get((test_id, name))
+        attempt_ref = _comment_attempt(attempt.attempt_id, attempt.artifact_dir) if attempt else ""
+        lines.append(f"- {reason}: {case_id}{attempt_ref}")
+    if len(affected) > 5:
+        lines.append(f"- {len(affected) - 5} additional cases in the full report")
+    if comparison is not None:
+        lines += ["", *comparison._comment_lines()]
+    if url := _ci_job_url():
+        lines += ["", f"CI job: {url}"]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def to_markdown(records: list[ScenarioRecord], *, gate: GateDecision | None = None) -> str:
     """Markdown for a pull/merge request comment (GitHub and GitLab flavours).
 
     An overview table, every scenario's details (criteria, tools, dialogue)
@@ -397,6 +525,19 @@ def to_markdown(records: list[ScenarioRecord]) -> str:
         ),
         "",
     ]
+    if gate is not None:
+        lines[1:1] = [
+            f"## Suite gate: {gate.status.upper()}",
+            "",
+            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_summary(gate)),
+            "",
+            "<details><summary>Case decisions</summary>",
+            "",
+            *(f"- {_md_escape(_html_escape(line))}" for line in _case_lines(gate)),
+            "",
+            "</details>",
+            "",
+        ]
     if job_url := _ci_job_url():
         lines += [f"CI job: {job_url}", ""]
 
@@ -514,7 +655,13 @@ def to_markdown(records: list[ScenarioRecord]) -> str:
     return "\n".join(lines)
 
 
-def to_json(records: list[ScenarioRecord], *, evidence: bool = False) -> str:
+def to_json(
+    records: list[ScenarioRecord],
+    *,
+    evidence: bool = False,
+    gate: GateDecision | None = None,
+    suite: dict[str, Any] | None = None,
+) -> str:
     """JSON report (a CI artifact): full results, transcripts included.
 
     ``evidence=True`` (``--sim-report-evidence``) adds every judge call with what
@@ -523,6 +670,17 @@ def to_json(records: list[ScenarioRecord], *, evidence: bool = False) -> str:
     references make the file much bigger and may hold data that should not
     end up in CI artifacts.
     """
+    payload = _report_payload(records, evidence=evidence, gate=gate, suite=suite)
+    return json.dumps(payload, ensure_ascii=False, indent=2)
+
+
+def _report_payload(
+    records: list[ScenarioRecord],
+    *,
+    evidence: bool = False,
+    gate: GateDecision | None = None,
+    suite: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     stats = summarize(records)
     payload = {
         "total": stats.total,
@@ -546,7 +704,11 @@ def to_json(records: list[ScenarioRecord], *, evidence: bool = False) -> str:
         ],
         "scenarios": serialize_records(records, evidence=evidence),
     }
-    return json.dumps(payload, ensure_ascii=False, indent=2)
+    if suite is not None:
+        payload["published_suite"] = suite
+    if gate is not None:
+        payload["gate"] = asdict(gate)
+    return payload
 
 
 def serialize_records(records: list[ScenarioRecord], *, evidence: bool = False) -> list[dict[str, Any]]:
@@ -574,6 +736,9 @@ def serialize_records(records: list[ScenarioRecord], *, evidence: bool = False) 
             "verdicts": [verdict.model_dump(mode="json") for verdict in record.result.verdicts],
             "messages": [dict(message) for message in record.result.messages],
         }
+        | ({"attempt_id": record.result.attempt_id} if record.result.attempt_id is not None else {})
+        | ({"artifact_dir": record.result.artifact_dir} if record.result.artifact_dir is not None else {})
+        | ({"provenance": record.provenance} if record.provenance else {})
         | ({"judge_calls": [call.to_dict() for call in record.result.judge_calls]} if evidence else {})
         for record in records
     ]
@@ -596,8 +761,11 @@ def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
         records.append(
             ScenarioRecord(
                 test_id=_optional_str(item.get("test_id")),
+                provenance=item.get("provenance") or {},
                 result=ScenarioResult(
                     name=str(item["name"]),
+                    attempt_id=_optional_str(item.get("attempt_id")),
+                    artifact_dir=_optional_str(item.get("artifact_dir")),
                     description=str(item.get("description") or ""),
                     success=bool(item["success"]),
                     turns=int(item.get("turns") or 0),

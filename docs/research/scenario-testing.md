@@ -1,0 +1,57 @@
+# Scenario testing and the next simulhausen API
+
+This review covers simulhausen 0.4.0 at `f981c7e`. The external comparisons use first-party documentation and source code. The pytest exit-code observation was checked locally. Comparative integration effort and runtime cost still need a working prototype.
+
+## What the current implementation buys
+
+An application developer can put a multi-turn conversation in a pytest test, combine scripted interactions with a simulated user, and ask a judge for a verdict on each criterion. A custom target can be a function. The CI matrix includes 16 framework contract jobs using real framework packages. Remote targets can use HTTP, including AgentOS, OpenAI-compatible protocols, A2A and LangGraph. That adapter and test investment has value independent of the choice of execution engine. [Adapter API](../../src/simulhausen/adapters.py) · [Framework contracts](../../.github/workflows/ci.yml) · [HTTP adapters](../../src/simulhausen/http_adapters.py)
+
+Repeated trials already support fresh agent factories, mixed-result detection, a minimum observed pass rate per scenario and the pass^k estimator. Reports group trials, compare a baseline and optionally retain evidence for rescoring. Published Markdown, console output and JSON already share a collector. The CLI has a separate Harbor path that can play and grade in different processes. [Trials](../../src/simulhausen/runner.py) · [Reporting](../../src/simulhausen/reporting.py) · [Diff](../../src/simulhausen/diff.py) · [Harbor example](../../examples/harbor/agentos/scenarios.toml)
+
+## Where stronger product promises break
+
+- **Observing a running agent.** The public adapter completes a turn with text, aggregated tools, references and usage. Those types include Agno records. The runner receives a completed turn even when the underlying protocol carries finer events. A remote endpoint may return a reply without evidence that any particular tool executed. A negative tool assertion needs a declared observation capability. Otherwise an invisible operation can satisfy “never called.” [Turn contract and tool assertions](../../src/simulhausen/types.py) · [Runner](../../src/simulhausen/runner.py) · [HTTP capability differences](../../README.md#agents-behind-an-http-api)
+- **Testing side effects.** In the refund example the tool returns a success string while the order's refunded amount stays at its initial value. The script checks invocation order and the judge grades the dialogue. A test of the actual refund requires a fresh ledger for each trial, an operation that writes to it and a criterion that checks the final balance and number of transactions. Preserve the ability to arrange a state change midway through a scenario. [Example tool](../../examples/refund_agent.py) · [Example scenario](../../examples/test_refund_scenarios.py)
+- **Reading criterion failures.** A Python assertion ends the regular script on its first failure and becomes a scenario failure reason. Harbor already represents several deterministic checks as data and records individual check outcomes. Bring this model to Python with stable criterion IDs, independent outcomes, evidence, and a distinction between a blocking checkpoint and a final check. Existing script callbacks remain valuable for actions. [Script execution](../../src/simulhausen/runner.py) · [Harbor check definitions](../../src/simulhausen/harbor/spec.py) · [Harbor grading](../../src/simulhausen/harbor/judge.py)
+- **Trusting a release gate.** With the local plugin, a plain failing pytest test in isolation returned exit code 1 normally and 0 with `--sim-benchmark`. The hook rewrites the session's tests-failed status. The headline pass rate also pools trial records, so increasing one scenario's trial count changes its weight. A suite policy should specify the unit, minimum number of valid observations, critical criteria and treatment of ordinary pytest errors. Report observed counts and the policy decision separately. [Plugin](../../src/simulhausen/pytest_plugin.py) · [Aggregation and colour bands](../../src/simulhausen/reporting.py) · [Trial semantics](../../src/simulhausen/types.py)
+- **Diagnosing intermittent failures.** A new interaction samples the target, user simulator and judge. Regrading one saved interaction probes the judge, while fixing the user script and initial world probes the target more directly. An entire cached rerun contributes no new evidence for calls served from cache. Record which calls were reused, their role and configuration, and the number of fresh trials. The built-in response cache already isolates entries by trial and can replay helpers when their inputs match. [Caching and replay](../../README.md#caching) · [Recorded judge evidence](../../src/simulhausen/runner.py)
+
+## Alternatives
+
+| Project | What to reuse or evaluate | Consequence for simulhausen |
+| --- | --- | --- |
+| LangWatch Scenario | Scripted conversations, custom adapters, per-criterion judgments and interactive debugging are already available upstream. Scenario runs in CI without a LangWatch account. The platform supplies history and can supply remote spans from instrumented targets. [CI guide](https://langwatch.ai/blog/test-ai-agents-in-ci) · [Python API](https://langwatch.ai/scenario/reference/python/scenario/) · [Dependencies](https://github.com/langwatch/scenario/blob/main/python/pyproject.toml) | A local pytest entry point alone gives existing upstream users little reason to switch. A portable, inspectable run with useful gates and isolated worlds is a stronger proposition. |
+| Inspect AI | Agent bridges, a live local log viewer, repeated samples with configurable reducers and rescoring of a saved log. [Bridge](https://inspect.aisi.org.uk/agent-bridge.html) · [Viewer](https://inspect.aisi.org.uk/log-viewer.html) · [Metrics](https://inspect.aisi.org.uk/metrics.html) · [Rescoring](https://inspect.aisi.org.uk/scoring-workflow.html) | Strongest candidate for a replacement backend. Measure how much production-agent wiring must change and whether contributors can still author a short pytest scenario. |
+| Promptfoo | Suite thresholds, repeats, a GitLab JUnit and MR-comment recipe, and application spans from instrumented endpoints. [CLI](https://www.promptfoo.dev/docs/usage/command-line/) · [GitLab](https://www.promptfoo.dev/docs/integrations/gitlab-ci/) · [Tracing](https://www.promptfoo.dev/docs/tracing/) | A serious alternative for teams whose main need is an HTTP target with a CI gate. Use that workflow as the bar for setup and reporting. |
+| Pydantic Evals | Typed cases with custom evaluators and LLM judges. [Evals](https://pydantic.dev/docs/ai/evals/evals/) | Borrow its independent evaluators. A conversation still needs a driver and a controlled environment. |
+| τ-bench | The benchmark compares final database state with the expected state and measures reliability across trials. [Original paper](https://arxiv.org/abs/2406.12045) | Use state invariants to score side effects and repeated trials to estimate consistency. Each trial needs an independent initial world. |
+
+## Recommendation to test
+
+Keep the current public dialogue API, adapter contract tests, judge semantics and report consumers during an incremental change. Start with one refund scenario available both in process and through an HTTP endpoint. Have the tool announce success without changing the ledger in one variant. Require pytest and the saved report to identify the failed state criterion. Require a reply-only target to mark internal-tool evidence unavailable. Repeat the scenario with fresh state and regrade its saved dialogue without executing the refund again. Interrupt a run and check that completed attempts remain readable.
+
+## Decision after the refund experiment
+
+The [Inspect AI experiment](inspect-refund.md) used the same two requests, acknowledgments and SQLite
+invariant. Its scorer distinguished a single refund from a duplicate and its live control interface
+exposed an in-flight sample. Both evaluations completed with CLI exit code zero. A team can build its
+release policy on those scores. It still needs to choose the expected cases, handle missing verdicts
+and preserve the first failure of a critical scenario.
+
+Continue the existing SDK incrementally. Keep the QA file format, adapter contracts, evidence and suite
+policy independent of the execution backend. The existing pytest and Harbor paths both run that file and
+preserve the failing database check. Inspect's saved logs and live control make it a credible optional
+backend if a consumer already uses it. Reconsider moving the core once a backend can execute the same
+declaration, preserve attempt and criterion identities, and demonstrably remove maintenance work.
+
+## Product opportunities after the Rust admin port
+
+The first release can already block a critical failure, compare two runs, regrade saved evidence and resume delivery after a network outage. The following workflows would extend those capabilities.
+
+| Priority | User situation | Smallest useful addition | Design constraint |
+| --- | --- | --- | --- |
+| 1 | QA sees four passes and one failure for the same scenario. Opening five attempts conceals which criterion changed. | Show an attempt-by-criterion matrix with a link from each verdict to its recording. Label missing evidence explicitly. | Match stable check names and scenario revisions. Keep each attempt independent and preserve the existing one-vote-per-scenario release policy. [Attempt selection](../../admin-rust/src/runs/views.rs) · [Gate](../../admin-rust/src/suite_policy/evaluation.rs) |
+| 2 | An operator loses the disk containing a runner's active assignment. The next claim on that registration still points to the assigned job. | Show the last contact and offer an administrator a deliberate way to close the orphaned attempt as unverified, with an audit reason. | A disconnected runner may still be executing. Closing an assignment must preserve delivered evidence and define what a late finish does before allowing any replacement. [Claims](../../admin-rust/src/runner_api/jobs.rs) · [Local recovery](../../src/simulhausen/remote_runner/runner.py) |
+| 3 | A team wants to evaluate a candidate judge on every human-reviewed recording. Today it can compare a dataset after the individual regrades exist. | Preview the eligible recordings, then submit one batch of regrades pinned to the candidate and source evidence. | Show missing evidence and count each human label against an identifiable evaluation. Make resubmitting the batch idempotent. [Calibration](../../admin-rust/src/runs/calibration.rs) |
+| 4 | An engineer wants to turn a reviewed failure into a permanent regression test. The declaration, transcript and snapshots are downloadable separately. | Export a reproduction bundle with the declaration revision, input hashes, selected evidence and an offline regrade command. | A live repeat requires the registered world contract. A bundle containing customer dialogue needs an explicit evidence selection. [Runner replay](../runner.md) |
+| 5 | A nightly runner accumulates artifact bytes and work directories after the server has acknowledged receipt. | Add a local retention policy with a dry run listing reclaimable space. | Retain pending deliveries, active attempts, and enough claim history to prevent duplicate execution. [Runner spool](../../src/simulhausen/remote_runner/store.py) |

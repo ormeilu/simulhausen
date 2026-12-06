@@ -1,0 +1,104 @@
+"""Collect declarative scenarios as pytest items using the same execution path as Harbor."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import nullcontext
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+import pytest
+
+from simulhausen._provenance import declaration_provenance, observed_provenance
+from simulhausen.events import event_streams
+from simulhausen.harbor.errors import ConfigError
+from simulhausen.harbor.judge import write_judge_outputs
+from simulhausen.harbor.play import play_and_judge
+from simulhausen.harbor.spec import load_scenarios
+from simulhausen.harbor.transcript import write_play_outputs
+from simulhausen.reporting import collector
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from simulhausen.harbor.spec import ScenarioSpec
+
+
+def add_artifact_option(group: pytest.OptionGroup) -> None:
+    group.addoption(
+        "--sim-artifacts",
+        type=Path,
+        metavar="DIR",
+        help="save a private attempt directory with events, transcript and checks for each declarative pytest item",
+    )
+
+
+def announce_stream(path: Path) -> None:
+    print(f"Simulation events: {path}", flush=True)
+
+
+def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.File | None:
+    if file_path.suffix.lower() not in {".json", ".toml"}:
+        return None
+    if parent.session.isinitpath(file_path) or file_path.stem.endswith(".scenario"):
+        return ScenarioFile.from_parent(parent, path=file_path)
+    return None
+
+
+class ScenarioFile(pytest.File):
+    def collect(self) -> Iterator[pytest.Item]:
+        try:
+            for spec in load_scenarios(self.path):
+                spec.require_gradable()
+                if spec.target is None:
+                    raise self.CollectError(f"{spec.id}: declare the target to run this scenario with pytest")
+                item = ScenarioItem.from_parent(self, name=spec.id, spec=spec)
+                item.add_marker("simulation")
+                yield item
+        except ConfigError as exc:
+            raise self.CollectError(str(exc)) from exc
+
+
+class ScenarioItem(pytest.Item):
+    def __init__(self, *, spec: ScenarioSpec, published_attempts: int | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.spec = spec
+        self.published_attempts = published_attempts
+
+    def runtest(self) -> None:
+        asyncio.run(self._attempts())
+
+    def reportinfo(self) -> tuple[Path, int, str]:
+        # Pytest requires a source line when reporting a skipped non-Python item.
+        return self.path, 0, self.name
+
+    async def _attempts(self) -> None:
+        assert self.spec.target is not None
+        count = self.published_attempts or self.config.getoption("--sim-trials") or 1
+        artifacts: Path | None = self.config.getoption("--sim-artifacts")
+        failures = []
+        for trial in range(1, count + 1):
+            provenance = declaration_provenance(self.spec)
+            output = artifacts / self.spec.id / uuid4().hex if artifacts else None
+            if output is not None:
+                output.mkdir(mode=0o700, parents=True)
+                print(f"Trial {trial}/{count}: {output}", flush=True)
+            with event_streams(output / "events", on_open=announce_stream) if output else nullcontext():
+                judgement = await play_and_judge(
+                    self.spec,
+                    self.spec.target,
+                    on_played=partial(write_play_outputs, output) if output else None,
+                )
+            result = judgement.result
+            collector._record_provenance(result, provenance | observed_provenance(judgement))
+            if count > 1:
+                result.trial, result.trials = trial, count
+            if output is not None:
+                result.artifact_dir = str(output)
+                write_judge_outputs(output, judgement)
+            if not result.success:
+                failures.append(f"Trial {trial}/{count}: {result.failure_summary()}")
+        if failures and self.published_attempts is None and not self.config.getoption("--sim-gate"):
+            pytest.fail("\n".join(failures), pytrace=False)

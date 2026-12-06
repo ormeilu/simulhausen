@@ -59,8 +59,9 @@ from simulhausen.adapters import (
     DEFAULT_BACKEND_RETRY_DELAY_S,
     _looks_like_error_page,
 )
+from simulhausen.events import _span
 from simulhausen.exceptions import SimulationBackendError
-from simulhausen.types import AgentAdapter, AgentTurn, Usage
+from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentTurn, Usage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
@@ -392,6 +393,7 @@ class _HttpAdapter(AgentAdapter):
         url: str,
         parse: Callable[[httpx.Response], T],
         *,
+        operation: str,
         json_body: Any = None,
         data: Mapping[str, str] | None = None,
         headers: Mapping[str, str] | None = None,
@@ -410,9 +412,10 @@ class _HttpAdapter(AgentAdapter):
             for attempt in range(1, attempts + 1):
                 delay: float | None = None
                 try:
-                    response = await client.post(
-                        url, json=json_body, data=data, headers=request_headers, timeout=http.timeout
-                    )
+                    with _span("http", operation, boundary="adapter", request_attempt=attempt):
+                        response = await client.post(
+                            url, json=json_body, data=data, headers=request_headers, timeout=http.timeout
+                        )
                 except httpx.RequestError as exc:
                     # Connect errors, timeouts, dropped connections, broken encodings.
                     reason = f"{type(exc).__name__} on POST {url}: {str(exc) or 'no details'}"
@@ -575,6 +578,8 @@ def _parse_agentos_stream(text: str, names: _AgentOSEvents) -> _AgentOSRun:
 
 
 class _AgentOSAdapter(_HttpAdapter):
+    capabilities = AdapterCapabilities(tool_requests="partial", tool_executions="partial")
+
     def __init__(
         self,
         http: _HttpOptions,
@@ -589,6 +594,7 @@ class _AgentOSAdapter(_HttpAdapter):
         super().__init__(http)
         self._url = url
         self._events = _AGENTOS_EVENTS[kind]
+        self._operation = f"POST /{kind}/{{id}}/runs"
         self._form = form
         self._history = history
         self._stream = stream
@@ -608,7 +614,9 @@ class _AgentOSAdapter(_HttpAdapter):
             **self._form,
         }
         accept = "text/event-stream" if self._stream else "application/json"
-        return await self._post(self._url, self._parse, data=form, headers={"Accept": accept})
+        return await self._post(
+            self._url, self._parse, operation=self._operation, data=form, headers={"Accept": accept}
+        )
 
     def _parse(self, response: httpx.Response) -> AgentTurn:
         # The response type decides, not the stream flag: a proxy may answer
@@ -764,6 +772,8 @@ def _error_message(error: Any) -> str:
 
 
 class _OpenAIChatAdapter(_HttpAdapter):
+    capabilities = AdapterCapabilities(tool_requests="partial")
+
     def __init__(
         self, http: _HttpOptions, *, url: str, model: str, system_prompt: str | None, extra_body: dict[str, Any]
     ) -> None:
@@ -779,7 +789,13 @@ class _OpenAIChatAdapter(_HttpAdapter):
             messages.append({"role": "system", "content": self._system_prompt})
         messages.extend({"role": m["role"], "content": m["content"]} for m in input.messages)
         body = {"model": self._model, "messages": messages, "stream": False, **self._extra_body}
-        return await self._post(self._url, self._parse, json_body=body, headers={"Accept": "application/json"})
+        return await self._post(
+            self._url,
+            self._parse,
+            operation="POST /chat/completions",
+            json_body=body,
+            headers={"Accept": "application/json"},
+        )
 
     def _parse(self, response: httpx.Response) -> AgentTurn:
         body = _json_object(response)
@@ -943,6 +959,8 @@ def _parse_responses(response: httpx.Response) -> tuple[AgentTurn, str | None]:
 
 
 class _OpenAIResponsesAdapter(_HttpAdapter):
+    capabilities = AdapterCapabilities(tool_requests="partial", tool_executions="partial")
+
     def __init__(
         self,
         http: _HttpOptions,
@@ -988,7 +1006,11 @@ class _OpenAIResponsesAdapter(_HttpAdapter):
         body["input"] = [{"role": m["role"], "content": m["content"]} for m in new]
         body.update(self._extra_body)
         turn, response_id = await self._post(
-            self._url, _parse_responses, json_body=body, headers={"Accept": "application/json"}
+            self._url,
+            _parse_responses,
+            operation="POST /responses",
+            json_body=body,
+            headers={"Accept": "application/json"},
         )
         if self._history == "server":
             if response_id is None:
@@ -1194,16 +1216,19 @@ class _A2AAdapter(_HttpAdapter):
             text, context = _render_transcript(input.messages), None
         else:
             text, context = input.last_new_user_message_str(), self._contexts.get(input.thread_id)
+        method = "SendMessage" if self._version == "1.0" else "message/send"
         payload = {
             "jsonrpc": "2.0",
             "id": str(uuid.uuid4()),
-            "method": "SendMessage" if self._version == "1.0" else "message/send",
+            "method": method,
             "params": {"message": self._message(text, context)},
         }
         headers = {"Accept": "application/json"}
         if self._version == "1.0":
             headers["A2A-Version"] = "1.0"
-        turn, new_context = await self._post(self._url, _parse_a2a, json_body=payload, headers=headers)
+        turn, new_context = await self._post(
+            self._url, _parse_a2a, operation=f"POST {method}", json_body=payload, headers=headers
+        )
         if self._history == "server" and new_context is not None:
             self._contexts[input.thread_id] = new_context
         return turn
@@ -1325,6 +1350,8 @@ def _langgraph_usage(replies: list[dict[str, Any]]) -> Usage | None:
 
 
 class _LangGraphAdapter(_HttpAdapter):
+    capabilities = AdapterCapabilities(tool_requests="partial", tool_executions="partial")
+
     # 409: the thread is still busy with a previous run (multitask_strategy=reject).
     _retry_statuses = frozenset({408, 409, 429})
 
@@ -1362,6 +1389,7 @@ class _LangGraphAdapter(_HttpAdapter):
         return await self._post(
             url,
             lambda response: self._parse(response, sent_ids),
+            operation="POST /runs/wait" if self._history == "transcript" else "POST /threads/{thread_id}/runs/wait",
             json_body=body,
             headers={"Accept": "application/json"},
         )

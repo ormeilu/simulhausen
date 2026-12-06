@@ -1,0 +1,8 @@
+version: "3.8"
+services:
+  admin:
+    environment:
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_secret
+    secrets: [oidc_secret]
+secrets:
+  oidc_secret: { external: true }

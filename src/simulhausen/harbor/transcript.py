@@ -19,18 +19,21 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any, Final, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
 
 from agno.models.message import MessageReferences
 from agno.models.response import ToolExecution
-from pydantic import BaseModel, ConfigDict, Field, NonNegativeInt, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, ValidationError, model_validator
 
 from simulhausen.harbor.paths import TRAJECTORY_FILE, TRANSCRIPT_FILE, TRANSCRIPT_MARKDOWN_FILE
-from simulhausen.types import ScenarioState
+from simulhausen.harbor.spec import WaitConditionSpec  # noqa: TC001 - Pydantic evaluates this annotation
+from simulhausen.types import AdapterCapabilities, ScenarioState
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
+
+    from simulhausen.types import Message
 
 __all__ = [
     "ATIF_VERSION",
@@ -81,6 +84,13 @@ class ScenarioRef(_Record):
 class TranscriptMessage(_Record):
     role: Literal["user", "assistant"]
     content: str
+    sender: str | None = None
+    recipient: str | None = None
+    channel: str | None = None
+    kind: Literal["message", "event"] | None = None
+
+    def to_message(self) -> Message:
+        return cast("Message", self.model_dump(exclude_none=True))
 
 
 class AgentTurnRecord(_Record):
@@ -90,6 +100,39 @@ class AgentTurnRecord(_Record):
     # ToolExecution.to_dict() and MessageReferences.model_dump(mode="json") shapes.
     tools: list[dict[str, Any]] = Field(default_factory=list)
     references: list[dict[str, Any]] = Field(default_factory=list)
+    capabilities: AdapterCapabilities | None = None
+
+
+class WorldSnapshot(_Record):
+    """One named observation at a script index. Its value is frozen at capture time."""
+
+    name: str
+    reader: str
+    step: NonNegativeInt
+    value: JsonValue
+
+
+class JobWait(_Record):
+    name: str
+    step: NonNegativeInt
+    status: Literal["completed", "pending", "failed", "unavailable"]
+    error: str | None = None
+
+
+class JobStart(_Record):
+    name: str
+    registration: str
+    step: NonNegativeInt
+
+
+class ConditionWait(_Record):
+    condition: WaitConditionSpec
+    step: NonNegativeInt
+    message_count: NonNegativeInt
+    status: Literal["matched", "timed_out", "unavailable"]
+    samples: NonNegativeInt = 0
+    observed: JsonValue = None
+    error: str | None = None
 
 
 class Checkpoint(_Record):
@@ -118,6 +161,12 @@ class Transcript(_Record):
     # `message`) rather than the agent under test; reply checks skip them.
     injected: list[NonNegativeInt] = Field(default_factory=list)
     checkpoints: list[Checkpoint] = Field(default_factory=list)
+    snapshots: list[WorldSnapshot] = Field(default_factory=list)
+    job_starts: list[JobStart] = Field(default_factory=list)
+    job_waits: list[JobWait] = Field(default_factory=list)
+    condition_waits: list[ConditionWait] = Field(default_factory=list)
+    world_seed: int | None = None
+    generated_inputs: dict[str, JsonValue] = Field(default_factory=dict)
     # Agent turns played (ScenarioState.current_turn).
     turns: int = Field(default=0, ge=0)
     stop_reason: StopReason
@@ -139,6 +188,9 @@ class Transcript(_Record):
         for checkpoint in self.checkpoints:
             if checkpoint.message_count > len(self.messages):
                 raise ValueError(f"checkpoints: message_count {checkpoint.message_count} is past the dialogue")
+        for wait in self.condition_waits:
+            if wait.message_count > len(self.messages):
+                raise ValueError(f"condition_waits: message_count {wait.message_count} is past the dialogue")
         return self
 
     def _is_assistant(self, index: int) -> bool:
@@ -150,7 +202,12 @@ class Transcript(_Record):
         return not self.harness_error and self.stop_reason != "error"
 
     def to_state(
-        self, limit: int | None = None, *, name: str | None = None, description: str | None = None
+        self,
+        limit: int | None = None,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        before_step: int | None = None,
     ) -> ScenarioState:
         """The dialogue as a :class:`ScenarioState`, cut to the first ``limit`` messages.
 
@@ -165,11 +222,12 @@ class Transcript(_Record):
             thread_id=self.thread_id,
             name=self.scenario.name if name is None else name,
             description=self.scenario.description if description is None else description,
+            _opaque_tool_activity=any(before_step is None or start.step < before_step for start in self.job_starts),
         )
         turns = {turn.message_index: turn for turn in self.agent_turns}
         for index, message in enumerate(messages):
             if message.role == "user":
-                state.add_user_message(message.content)
+                state.messages.append(message.to_message())
                 continue
             turn = turns.get(index)
             try:
@@ -179,7 +237,10 @@ class Transcript(_Record):
                 raise TranscriptError(
                     f"agent message {index} has a tool or reference record agno cannot read: {exc}"
                 ) from exc
-            state.add_agent_message(message.content, tools=tools or None, references=references or None)
+            state.add_agent_message(
+                message.content, tools=tools, references=references, capabilities=turn.capabilities if turn else None
+            )
+            state.messages[-1] = message.to_message()
         played = sum(1 for message in messages if message.role == "assistant")
         state.current_turn = self.turns if limit is None else min(self.turns, played)
         return state
@@ -197,6 +258,12 @@ def build_transcript(
     simulhausen_version: str,
     checkpoints: Sequence[Checkpoint],
     stop_reason: StopReason,
+    snapshots: Sequence[WorldSnapshot] = (),
+    job_starts: Sequence[JobStart] = (),
+    job_waits: Sequence[JobWait] = (),
+    condition_waits: Sequence[ConditionWait] = (),
+    world_seed: int | None = None,
+    generated_inputs: dict[str, JsonValue] | None = None,
     injected: Sequence[int] = (),
     harness_error: bool = False,
     error: str | None = None,
@@ -212,7 +279,9 @@ def build_transcript(
     if state is not None:
         thread_id = state.thread_id
         current_turn = state.current_turn
-        messages = [TranscriptMessage(role=m["role"], content=m["content"]) for m in state.messages]
+        messages = [TranscriptMessage(**m) for m in state.messages]
+        for index, capabilities in state._tool_visibility.items():
+            turns[index] = AgentTurnRecord(message_index=index, capabilities=capabilities)
         for tool in state.tool_executions:
             # The runner records which agent message brought each execution.
             if (index := state._origins.get(id(tool))) is not None:
@@ -230,6 +299,12 @@ def build_transcript(
         agent_turns=[turns[index] for index in sorted(turns)],
         injected=list(injected),
         checkpoints=list(checkpoints),
+        snapshots=list(snapshots),
+        job_starts=list(job_starts),
+        job_waits=list(job_waits),
+        condition_waits=list(condition_waits),
+        world_seed=world_seed,
+        generated_inputs=generated_inputs or {},
         turns=current_turn,
         stop_reason=stop_reason,
         harness_error=harness_error,
@@ -288,7 +363,10 @@ def trajectory(transcript: Transcript) -> dict[str, Any]:
     injected = set(transcript.injected)
     steps: list[dict[str, Any]] = []
     for index, message in enumerate(transcript.messages):
-        extra: dict[str, Any] = {"message_index": index}
+        extra: dict[str, Any] = {
+            "message_index": index,
+            **message.model_dump(exclude={"role", "content"}, exclude_none=True),
+        }
         source = "user" if message.role == "user" else "agent"
         if index in injected:
             # ATIF knows only system, user and agent steps. The script wrote this reply, not the
@@ -373,12 +451,19 @@ def transcript_markdown(transcript: Transcript, outcome: str | None = None) -> s
     marks: dict[int, list[Checkpoint]] = {}
     for checkpoint in transcript.checkpoints:
         marks.setdefault(checkpoint.message_count, []).append(checkpoint)
+    waits: dict[int, list[ConditionWait]] = {}
+    for wait in transcript.condition_waits:
+        waits.setdefault(wait.message_count, []).append(wait)
     for index in range(len(transcript.messages) + 1):
         lines += [f"> checkpoint: script[{c.step}] ({c.kind})\n" for c in marks.get(index, [])]
+        lines += [f"> checkpoint: script[{w.step}] (wait_condition: {w.status})\n" for w in waits.get(index, [])]
         if index == len(transcript.messages):
             break
         message = transcript.messages[index]
         speaker = "User" if message.role == "user" else "Agent"
+        if message.sender is not None:
+            event = " event" if message.kind == "event" else ""
+            speaker = f"{message.sender} → {message.recipient} ({message.channel}{event})"
         if index in injected:
             speaker += " (injected by the script)"
         lines += [f"**{speaker}**", "", message.content, ""]

@@ -1,0 +1,43 @@
+[package]
+name = "simulhausen-admin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+# Keep `app` as the library name when renaming the package.
+[lib]
+name = "app"
+
+[features]
+default = ["aws-sdk"]
+aws-sdk = ["laravel-rust/s3"]
+
+[dependencies]
+laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite"] }
+mimalloc = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "time"] }
+tracing = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+email_address = "0.2"
+getrandom = "0.4"
+jsonwebtoken = { version = "10", features = ["rust_crypto"] }
+rand = "0.10"
+reqwest = { version = "0.13", features = ["json", "form"] }
+sha2 = "0.10"
+subtle = "2"
+toml = "1"
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# Keep development builds small enough to build on the ARM64 acceptance host.
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.dev.package."*"]
+debug = false

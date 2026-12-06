@@ -1,0 +1,53 @@
+version: "3.8"
+services:
+  admin:
+    image: ${SIMULHAUSEN_ADMIN_IMAGE:-simulhausen/admin:rust-0.1.0}
+    environment:
+      APP_URL: ${APP_URL:?set APP_URL}
+      APP_KEY_FILE: /run/secrets/app_key
+      DB_HOST: ${DB_HOST:?set DB_HOST}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_DATABASE: ${DB_DATABASE:-simulhausen}
+      DB_USERNAME: ${DB_USERNAME:-simulhausen}
+      DB_PASSWORD_FILE: /run/secrets/db_password
+      DB_SSLMODE: ${DB_SSLMODE:-prefer}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrator}
+      ADMIN_PROJECT_SLUG: ${ADMIN_PROJECT_SLUG:-demo}
+      ADMIN_PROJECT_NAME: ${ADMIN_PROJECT_NAME:-Demo}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?set ADMIN_EMAIL}
+      ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+      ARTIFACT_DISK: s3
+      ARTIFACT_MAX_BYTES: ${ARTIFACT_MAX_BYTES:-33554432}
+      AWS_ENDPOINT: ${AWS_ENDPOINT:-}
+      AWS_BUCKET: ${AWS_BUCKET:?set AWS_BUCKET}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_USE_PATH_STYLE_ENDPOINT: ${AWS_USE_PATH_STYLE_ENDPOINT:-false}
+      AWS_ACCESS_KEY_ID_FILE: /run/secrets/s3_key
+      AWS_SECRET_ACCESS_KEY_FILE: /run/secrets/s3_secret
+      OIDC_TOKEN_AUTH_METHOD: ${OIDC_TOKEN_AUTH_METHOD:-client_secret_basic}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+    ports:
+      - target: 8080
+        published: ${ADMIN_PORT:-8080}
+        protocol: tcp
+        mode: ingress
+    secrets: [app_key, db_password, admin_password, s3_key, s3_secret]
+    stop_grace_period: 30s
+    deploy:
+      replicas: ${ADMIN_REPLICAS:-2}
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+      restart_policy:
+        condition: on-failure
+secrets:
+  app_key: { external: true }
+  db_password: { external: true }
+  admin_password: { external: true }
+  s3_key: { external: true }
+  s3_secret: { external: true }

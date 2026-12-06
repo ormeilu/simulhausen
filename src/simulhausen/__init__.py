@@ -34,6 +34,7 @@ from simulhausen._cache import cache, clear_cache
 from simulhausen.adapters import agno_adapter, function_adapter
 from simulhausen.agents import JudgeAgent, JudgeVerdict, UserSimulatorAgent, UserTurn
 from simulhausen.config import SimulationConfig, configure, get_config
+from simulhausen.events import event_span, event_streams
 from simulhausen.exceptions import (
     SimulationBackendError,
     SimulationHarnessError,
@@ -64,9 +65,10 @@ from simulhausen.http_adapters import (
 from simulhausen.red_team import CrescendoStrategy, GoatStrategy, RedTeamAgent, RedTeamStrategy
 from simulhausen.reporting import collector
 from simulhausen.runner import run, run_trials
-from simulhausen.script import agent, fail, judge, message, proceed, succeed, user
+from simulhausen.script import agent, fail, judge, message, proceed, reply, send, succeed, user
 from simulhausen.trajectory import ExpectedCall, TrajectoryMatch, expect_call, match_trajectory
 from simulhausen.types import (
+    AdapterCapabilities,
     AgentAdapter,
     AgentInput,
     AgentReturnTypes,
@@ -87,6 +89,7 @@ from simulhausen.types import (
     TrialsResult,
     Usage,
 )
+from simulhausen.world import AttemptWorld, Job, JobStatus, WorldRegistry
 
 try:
     __version__ = version("simulhausen")
@@ -95,16 +98,20 @@ except PackageNotFoundError:  # pragma: no cover - running from a source tree wi
     __version__ = "0+unknown"
 
 __all__ = [
+    "AdapterCapabilities",
     "AgentAdapter",
     "AgentInput",
     "AgentReturnTypes",
     "AgentRole",
     "AgentTurn",
+    "AttemptWorld",
     "CrescendoStrategy",
     "CriterionStatus",
     "CriterionVerdict",
     "ExpectedCall",
     "GoatStrategy",
+    "Job",
+    "JobStatus",
     "JudgeAgent",
     "JudgeCall",
     "JudgeScore",
@@ -128,6 +135,7 @@ __all__ = [
     "Usage",
     "UserSimulatorAgent",
     "UserTurn",
+    "WorldRegistry",
     "__version__",
     "a2a_adapter",
     "ag2_adapter",
@@ -144,6 +152,8 @@ __all__ = [
     "configure",
     "crewai_adapter",
     "dspy_adapter",
+    "event_span",
+    "event_streams",
     "expect_call",
     "fail",
     "function_adapter",
@@ -161,8 +171,10 @@ __all__ = [
     "openai_responses_adapter",
     "proceed",
     "pydantic_ai_adapter",
+    "reply",
     "run",
     "run_trials",
+    "send",
     "smolagents_adapter",
     "strands_adapter",
     "succeed",

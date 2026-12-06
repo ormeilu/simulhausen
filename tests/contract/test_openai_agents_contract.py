@@ -18,6 +18,7 @@ from agents import (
     GuardrailFunctionOutput,
     InputGuardrailTripwireTriggered,
     RunConfig,
+    Runner,
     SQLiteSession,
     function_tool,
     input_guardrail,
@@ -140,7 +141,11 @@ async def test_a_raising_tool_is_an_error_and_a_user_formatter_still_writes_the_
     await _play(plain, script)
     await _play(formatted, script)
 
-    messages = ("An error occurred while running the tool. Please try again.", "refund failed: refunds are closed")
+    # Compare against what the installed SDK returns without the adapter's formatter hook.
+    baseline = await Runner.run(_desk(_model()), "refund it", run_config=QUIET)
+    (default_message,) = [item.output for item in baseline.new_items if item.type == "tool_call_output_item"]
+    assert default_message
+    messages = (default_message, "refund failed: refunds are closed")
     for state, message in zip(states, messages, strict=True):
         assert not state.has_tool_call("refund")
         assert state.tool_calls() == []

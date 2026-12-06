@@ -17,27 +17,31 @@ times, goes to ``simulhausen-result.json`` next to it.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from simulhausen import __version__
 from simulhausen.agents import JudgeAgent
+from simulhausen.events import _attempt, _set_verdict, _span
 from simulhausen.exceptions import SimulationHarnessError
 from simulhausen.harbor.models import resolve_model
 from simulhausen.harbor.paths import RESULT_FILE, REWARD_FILE, TRANSCRIPT_MARKDOWN_FILE
-from simulhausen.harbor.spec import JudgeCheckpointSpec
+from simulhausen.harbor.registered_checks import evaluate_registered
+from simulhausen.harbor.spec import JudgeCheckpointSpec, RegisteredCheck, SnapshotEqualsCheck
 from simulhausen.harbor.transcript import transcript_markdown, write_json, write_text
 from simulhausen.reporting import ScenarioRecord, collector, serialize_records
-from simulhausen.types import ScenarioResult, ScenarioStatus
+from simulhausen.types import CriterionVerdict, ScenarioResult, ScenarioStatus
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from simulhausen.harbor.spec import ScenarioSpec
+    from simulhausen.harbor.registered_checks import RegisteredCheckProvider
+    from simulhausen.harbor.spec import CheckSpec, ScenarioSpec
     from simulhausen.harbor.transcript import Transcript
-    from simulhausen.types import CriterionVerdict, JudgeScore, ScenarioState
+    from simulhausen.types import CriterionStatus, JudgeScore, ScenarioState
 
 __all__ = [
     "RESULT_FORMAT",
@@ -93,8 +97,25 @@ class CheckOutcome:
     number: int
     type: str
     label: str
-    passed: bool
+    passed: bool | None
     step: int | None = None
+    name: str | None = None
+    snapshot: str | None = None
+    provider: RegisteredCheckProvider | None = None
+    reasoning: str | None = None
+
+    @property
+    def status(self) -> CriterionStatus:
+        if self.passed is None:
+            return "inconclusive"
+        return "passed" if self.passed else "failed"
+
+    def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        for key in ("name", "snapshot", "provider", "reasoning"):
+            if data[key] is None:
+                del data[key]
+        return data
 
 
 @dataclass
@@ -133,7 +154,8 @@ class Judgement:
             for graded in judged:
                 payload[f"criterion_{graded.number}"] = int(graded.verdict.passed)
             for check in self.checks:
-                payload[f"check_{check.number}"] = int(check.passed)
+                if check.passed is not None:
+                    payload[f"check_{check.number}"] = int(check.passed)
         return payload
 
     def to_json_dict(self, reward: dict[str, int | float] | None) -> dict[str, Any]:
@@ -151,9 +173,22 @@ class Judgement:
                 for graded in self.criteria
             ],
             "score": result.judge_score.model_dump(mode="json") if result.judge_score else None,
-            "checks": [asdict(check) for check in self.checks],
+            "checks": [check.to_dict() for check in self.checks],
             "turns": result.turns,
             "stop_reason": self.transcript.stop_reason if self.transcript else None,
+            "attempt_id": self.transcript.thread_id if self.transcript else None,
+            "snapshots": [s.model_dump(mode="json") for s in self.transcript.snapshots] if self.transcript else [],
+            "world_seed": self.transcript.world_seed if self.transcript else None,
+            "generated_inputs": self.transcript.generated_inputs if self.transcript else {},
+            "job_starts": [start.model_dump(mode="json") for start in self.transcript.job_starts]
+            if self.transcript
+            else [],
+            "job_waits": [wait.model_dump(mode="json") for wait in self.transcript.job_waits]
+            if self.transcript
+            else [],
+            "condition_waits": [wait.model_dump(mode="json") for wait in self.transcript.condition_waits]
+            if self.transcript
+            else [],
             "total_time": result.total_time,
             "agent_time": result.agent_time,
             "judge_time": self.judge_time,
@@ -183,7 +218,8 @@ class Judgement:
             lines.append("### Checks")
             for check in self.checks:
                 where = f" (script[{check.step}])" if check.step is not None else ""
-                lines.append(f"- {_MARK['passed' if check.passed else 'failed']} {check.number}. {check.label}{where}")
+                reasoning = f": {check.reasoning}" if check.reasoning else ""
+                lines.append(f"- {_MARK[check.status]} {check.number}. {check.label}{where}{reasoning}")
         return "\n".join(lines).rstrip() + "\n"
 
 
@@ -203,9 +239,24 @@ def _mismatch(spec: ScenarioSpec, transcript: Transcript) -> str | None:
     """Why ``transcript`` cannot be graded against ``spec``; ``None`` when it can."""
     if transcript.scenario.id != spec.id:
         return f"the transcript is of scenario {transcript.scenario.id!r}, not {spec.id!r}"
+    if not _condition_evidence_matches(spec, transcript):
+        return "recorded condition waits do not match the scenario's wait_condition steps"
     if not transcript.finished:
         # An interrupted dialogue never reached its later checkpoints; it is not graded anyway.
         return None
+    expected_captures = [
+        (index, *source) for index, step in enumerate(spec.steps) if (source := step.snapshot_source())
+    ]
+    if expected_captures != [(snap.step, snap.name, snap.reader) for snap in transcript.snapshots]:
+        return "recorded world snapshots do not match the scenario's capture steps"
+    expected_starts = [
+        (index, step.start_job.name, step.start_job.job) for index, step in enumerate(spec.steps) if step.start_job
+    ]
+    if expected_starts != [(start.step, start.name, start.registration) for start in transcript.job_starts]:
+        return "recorded job starts do not match the scenario's start_job steps"
+    expected_waits = [(index, step.wait_job.name) for index, step in enumerate(spec.steps) if step.wait_job]
+    if expected_waits != [(wait.step, wait.name) for wait in transcript.job_waits]:
+        return "recorded job waits do not match the scenario's wait_job steps"
     expected = [(index, spec.steps[index].kind) for index in spec.checkpoint_steps()]
     recorded = [(checkpoint.step, checkpoint.kind) for checkpoint in transcript.checkpoints]
     if recorded != expected:
@@ -216,27 +267,80 @@ def _mismatch(spec: ScenarioSpec, transcript: Transcript) -> str | None:
     return None
 
 
-def _judged_state(spec: ScenarioSpec, transcript: Transcript, limit: int | None = None) -> ScenarioState:
+def _condition_evidence_matches(spec: ScenarioSpec, transcript: Transcript) -> bool:
+    expected = [(index, condition) for index, step in enumerate(spec.steps) if (condition := step.wait_condition)]
+    waits = transcript.condition_waits
+    if len(waits) > len(expected) or (transcript.finished and len(waits) != len(expected)):
+        return False
+    for (index, condition), wait in zip(expected, waits, strict=False):
+        if wait.step != index or wait.condition != condition or not wait.condition.matches(condition.expected):
+            return False
+        if wait.status != "matched" and (transcript.finished or wait is not waits[-1]):
+            return False
+        if wait.status == "unavailable" and not transcript.harness_error:
+            return False
+        if wait.status != "unavailable":
+            matched = condition.matches(wait.observed)
+            if not wait.samples or matched != (wait.status == "matched"):
+                return False
+    return True
+
+
+def _judged_state(
+    spec: ScenarioSpec, transcript: Transcript, limit: int | None = None, *, before_step: int | None = None
+) -> ScenarioState:
     """The first ``limit`` messages (all by default) as the judge grades them.
 
     The scenario's name and description come from the verifier's scenario file, not from
     the transcript: nothing the agent phase wrote may shape the judge's instructions.
     """
-    return transcript.to_state(limit, name=spec.name, description=spec.description)
+    return transcript.to_state(limit, name=spec.name, description=spec.description, before_step=before_step)
 
 
 def _checks(
     spec: ScenarioSpec, transcript: Transcript, state: ScenarioState, prefixes: dict[int, ScenarioState]
 ) -> list[CheckOutcome]:
     injected = frozenset(transcript.injected)
-    outcomes = [
-        CheckOutcome(number, check.type, check.describe(), check.evaluate(state, injected))
-        for number, check in enumerate(spec.checks, 1)
-    ]
+    snapshots = {snapshot.name: snapshot for snapshot in transcript.snapshots}
+    message_counts = {checkpoint.step: checkpoint.message_count for checkpoint in transcript.checkpoints}
+
+    def evaluate(number: int, check: CheckSpec, observed: ScenarioState, step: int | None = None) -> CheckOutcome:
+        with _span("check", check.type, check=number, **({"step": step} if step is not None else {})):
+            label = check.describe()
+            snapshot = None
+            provider = None
+            reasoning = None
+            if isinstance(check, RegisteredCheck):
+                label = check.name or label
+                snapshot = check.snapshot
+                captured = snapshots.get(snapshot) if snapshot is not None else None
+                if captured is not None and step is not None and captured.step >= step:
+                    captured = None
+                limit = message_counts[step] if step is not None else None
+                result = evaluate_registered(
+                    check,
+                    lambda: _judged_state(spec, transcript.model_copy(deep=True), limit, before_step=step),
+                    captured,
+                )
+                passed, provider, reasoning = result.passed, result.provider, result.reasoning
+            elif isinstance(check, SnapshotEqualsCheck):
+                snapshot = check.snapshot
+                actual = json.dumps(snapshots[check.snapshot].value, sort_keys=True)
+                passed = actual == json.dumps(check.expected, sort_keys=True)
+                label += f" (observed {actual})"
+            else:
+                passed = check.evaluate(observed, injected)
+                if passed is None:
+                    scope = "requests" if check.type == "tool_not_called" else "completed executions"
+                    label += f" (the adapter did not provide complete evidence of tool {scope})"
+            status = ScenarioStatus.WARN if passed is None else ScenarioStatus.PASS if passed else ScenarioStatus.FAIL
+            _set_verdict(status)
+            return CheckOutcome(number, check.type, label, passed, step, check.name, snapshot, provider, reasoning)
+
+    outcomes = [evaluate(number, check, state) for number, check in enumerate(spec.checks, 1)]
     for index, step in enumerate(spec.steps):
         if (check := step.check) is not None:
-            passed = check.evaluate(prefixes[index], injected)
-            outcomes.append(CheckOutcome(len(outcomes) + 1, check.type, check.describe(), passed, index))
+            outcomes.append(evaluate(len(outcomes) + 1, check, prefixes[index], index))
     return outcomes
 
 
@@ -257,16 +361,19 @@ class _Grading:
         self, judge: JudgeAgent, spec: ScenarioSpec, state: ScenarioState, prefixes: dict[int, ScenarioState]
     ) -> None:
         if spec.criteria:
-            final = await judge.judge(state, None, additional_context=spec.additional_context)
+            with _span("judge", "judge"):
+                final = await judge.judge(state, None, additional_context=spec.additional_context)
             self.add(final.verdicts, final.summary)
         for index, step in enumerate(spec.steps):
             if isinstance(checkpoint := step.judge, JudgeCheckpointSpec):
-                verdict = await judge.judge(
-                    prefixes[index], checkpoint.criteria, additional_context=checkpoint.additional_context
-                )
+                with _span("judge", "judge", step=index):
+                    verdict = await judge.judge(
+                        prefixes[index], checkpoint.criteria, additional_context=checkpoint.additional_context
+                    )
                 self.add(verdict.verdicts, verdict.summary, index)
         if spec.score_threshold is not None:
-            self.score = await judge.score(state)
+            with _span("judge", "score"):
+                self.score = await judge.score(state)
 
 
 def needs_judge(spec: ScenarioSpec) -> bool:
@@ -298,8 +405,17 @@ def _conclude(
     grading = grading or _Grading()
     checks = checks or []
     verdicts = [graded.verdict for graded in grading.criteria]
+    verdicts.extend(
+        CriterionVerdict(
+            criterion=check.label,
+            status=check.status,
+            reasoning=check.reasoning
+            or (f"Deterministic {check.type} check" + (f" at script[{check.step}]" if check.step is not None else "")),
+        )
+        for check in checks
+    )
     reasons = [failure] if failure else []
-    reasons += [f"check failed: {check.label}" for check in checks if not check.passed]
+    reasons += [f"check failed: {check.label}" for check in checks if check.passed is False]
     score_ok = grading.score is None or grading.score.passed
     # A failure found before the harness broke is certain, so it stays a FAIL; without one
     # the scenario could not be verified (WARN). A live run behaves alike: a failed
@@ -312,11 +428,12 @@ def _conclude(
     played = transcript.total_time if transcript else 0.0
     result = ScenarioResult(
         name=spec.name,
+        attempt_id=transcript.thread_id if transcript else None,
         description=spec.description,
         success=failure_reason is None and all(v.passed for v in verdicts) and score_ok,
         verdicts=verdicts,
         judge_score=grading.score,
-        messages=[{"role": m.role, "content": m.content} for m in transcript.messages] if transcript else [],
+        messages=[m.to_message() for m in transcript.messages] if transcript else [],
         tool_calls=state.tool_call_names() if state else [],
         turns=transcript.turns if transcript else 0,
         reasoning=grading.summaries[0] if grading.summaries else None,
@@ -325,6 +442,7 @@ def _conclude(
         total_time=played + judge_time,
         agent_time=transcript.agent_time if transcript else 0.0,
     )
+    _set_verdict(result.status)
     collector.add(result)
     return Judgement(spec, result, grading.criteria, checks, transcript, judge_time)
 
@@ -335,6 +453,7 @@ async def judge_transcript(
     *,
     model: str | None = None,
     judge: JudgeAgent | None = None,
+    events_dir: str | Path | None = None,
 ) -> Judgement:
     """Grade ``transcript`` against ``spec``'s criteria, checkpoints, score and checks.
 
@@ -346,18 +465,57 @@ async def judge_transcript(
     scenario WARN unless a failure was already certain. The result is also added to
     :data:`simulhausen.collector`.
     """
+    with _attempt("judge", events_dir, source_id=transcript.thread_id):
+        return await _grade_transcript(spec, transcript, model=model, judge=judge)
+
+
+async def _grade_transcript(
+    spec: ScenarioSpec,
+    transcript: Transcript,
+    *,
+    model: str | None = None,
+    judge: JudgeAgent | None = None,
+) -> Judgement:
     spec.require_gradable()
     started = time.perf_counter()
     state = _judged_state(spec, transcript)
     if problem := _mismatch(spec, transcript):
         return _conclude(spec, transcript, state, started, harness=problem)
+    waits = [
+        CheckOutcome(
+            number,
+            "job_wait",
+            wait.error or f"job {wait.name!r} completed",
+            None if wait.status == "unavailable" else wait.status == "completed",
+            wait.step,
+        )
+        for number, wait in enumerate(transcript.job_waits, 1)
+    ]
+    waits.extend(
+        CheckOutcome(
+            number,
+            "wait_condition",
+            wait.error or f"condition reader {wait.condition.reader!r} matched",
+            None if wait.status == "unavailable" else wait.status == "matched",
+            wait.step,
+        )
+        for number, wait in enumerate(transcript.condition_waits, len(waits) + 1)
+    )
+    waits.sort(key=lambda wait: wait.step if wait.step is not None else -1)
+    waits = [replace(wait, number=number) for number, wait in enumerate(waits, 1)]
     if transcript.harness_error:
-        return _conclude(spec, transcript, state, started, harness=f"the dialogue did not finish: {transcript.error}")
+        return _conclude(
+            spec, transcript, state, started, checks=waits, harness=f"the dialogue did not finish: {transcript.error}"
+        )
     if transcript.stop_reason == "error":
-        return _conclude(spec, transcript, state, started, failure=f"runtime error: {transcript.error}")
+        failure = None if any(wait.passed is False for wait in waits) else f"runtime error: {transcript.error}"
+        return _conclude(spec, transcript, state, started, checks=waits, failure=failure)
     # The dialogue as it stood at each checkpoint, by script index.
-    prefixes = {c.step: _judged_state(spec, transcript, c.message_count) for c in transcript.checkpoints}
+    prefixes = {
+        c.step: _judged_state(spec, transcript, c.message_count, before_step=c.step) for c in transcript.checkpoints
+    }
     checks = _checks(spec, transcript, state, prefixes)
+    checks.extend(replace(wait, number=number) for number, wait in enumerate(waits, len(checks) + 1))
     grading = _Grading()
     harness: str | None = None
     judge = judge or prepare_judge(spec, model)
@@ -375,7 +533,8 @@ async def judge_transcript(
 
 def unreadable_transcript(spec: ScenarioSpec, reason: str) -> Judgement:
     """The WARN judgement for a transcript that is missing or cannot be read."""
-    return _conclude(spec, None, None, time.perf_counter(), harness=reason)
+    with _attempt("judge"):
+        return _conclude(spec, None, None, time.perf_counter(), harness=reason)
 
 
 def remove_stale_results(out_dir: Path) -> None:

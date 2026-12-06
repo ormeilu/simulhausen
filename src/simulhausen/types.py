@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from math import comb
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, overload
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, overload
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator
 
 if TYPE_CHECKING:
     from agno.models.message import MessageReferences
     from agno.models.response import ToolExecution
 
     from simulhausen.trajectory import ArgsMatch, ExpectedCall, TrajectoryMatch, TrajectoryMode
+    from simulhausen.world import AttemptWorld
 
 __all__ = [
+    "AdapterCapabilities",
     "AgentAdapter",
     "AgentInput",
     "AgentReturnTypes",
@@ -40,6 +42,19 @@ __all__ = [
 ]
 
 type Role = Literal["user", "assistant"]
+type ToolVisibility = Literal["none", "partial", "complete"]
+
+
+@dataclass(frozen=True)
+class AdapterCapabilities:
+    """Visibility into the target's tool requests and completed executions.
+
+    Complete means an omitted call can be ruled out for this turn. Partial
+    observations can prove presence. The default makes no claim of visibility.
+    """
+
+    tool_requests: ToolVisibility = "none"
+    tool_executions: ToolVisibility = "none"
 
 
 class Message(TypedDict):
@@ -47,6 +62,10 @@ class Message(TypedDict):
 
     role: Role
     content: str
+    sender: NotRequired[str]
+    recipient: NotRequired[str]
+    channel: NotRequired[str]
+    kind: NotRequired[Literal["message", "event"]]
 
 
 class AgentRole(StrEnum):
@@ -165,6 +184,8 @@ class AgentTurn:
     tools: list[ToolExecution] | None = None
     references: list[MessageReferences] | None = None
     usage: Usage | None = None
+    # A turn can narrow or extend the adapter's default based on what came back.
+    capabilities: AdapterCapabilities | None = None
 
 
 # An adapter may return plain text or text with tools and references.
@@ -182,6 +203,8 @@ class AgentInput:
     new_messages: list[Message] = field(default_factory=list)
     # Live scenario state, for adapters that need more than the transcript.
     scenario_state: ScenarioState | None = None
+    participant: str | None = None
+    channel: str | None = None
 
     def last_new_user_message_str(self) -> str:
         """Latest user message: the text the agent should answer now."""
@@ -201,9 +224,18 @@ class AgentAdapter(ABC):
     """
 
     role: AgentRole = AgentRole.AGENT
+    capabilities = AdapterCapabilities()
 
     @abstractmethod
     async def call(self, input: AgentInput) -> AgentReturnTypes: ...
+
+    async def read_snapshot(self, reader: str) -> JsonValue:
+        """Read a named projection of the test world for a declarative capture step.
+
+        A target factory can bind a database or service client to this adapter
+        for the lifetime of the attempt. The verifier only reads the recorded JSON.
+        """
+        raise LookupError(f"snapshot reader {reader!r} is unavailable on {type(self).__name__}")
 
 
 def _reference_block(ref: dict[str, Any] | str) -> str:
@@ -245,6 +277,7 @@ class ToolCall:
     turn: int | None = None
     execution: ToolExecution | None = None
     status: ToolCallStatus = "success"
+    participant: str | None = None
 
     def __bool__(self) -> bool:
         return self.execution is not None
@@ -348,6 +381,10 @@ class ScenarioState:
     _origins: dict[int, int] = field(default_factory=dict, repr=False, compare=False)
     # Transcript length when the agent last spoke; AgentInput.new_messages starts here.
     _agent_seen: int = field(default=0, repr=False, compare=False)
+    _tool_visibility: dict[int, AdapterCapabilities] = field(default_factory=dict, repr=False, compare=False)
+    _participant_seen: dict[tuple[str, str], int] = field(default_factory=dict, repr=False, compare=False)
+    _opaque_tool_activity: bool = field(default=False, repr=False, compare=False)
+    world: AttemptWorld | None = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_report(
@@ -402,11 +439,15 @@ class ScenarioState:
         tools: list[ToolExecution] | None = None,
         references: list[MessageReferences] | None = None,
         usage: Usage | None = None,
+        *,
+        capabilities: AdapterCapabilities | None = None,
     ) -> None:
         self.add_message("assistant", content)
         if usage is not None:
             self.usage = usage if self.usage is None else self.usage + usage
         index = len(self.messages) - 1
+        if capabilities is not None:
+            self._tool_visibility[index] = capabilities
         for item in [*(tools or []), *(references or [])]:
             self._origins[id(item)] = index
         if tools:
@@ -436,7 +477,9 @@ class ScenarioState:
         self.tool_executions[:] = [tool for tool in self.tool_executions if kept(tool)]
         self.references[:] = [ref for ref in self.references if kept(ref)]
         self._origins = {key: origin for key, origin in self._origins.items() if origin < index}
+        self._tool_visibility = {key: value for key, value in self._tool_visibility.items() if key < index}
         self._agent_seen = min(self._agent_seen, index)
+        self._participant_seen = {key: min(seen, index) for key, seen in self._participant_seen.items()}
         return removed
 
     # -- messages ---------------------------------------------------------
@@ -481,10 +524,26 @@ class ScenarioState:
 
     def transcript(self, user_name: str = "User", agent_name: str = "Assistant") -> str:
         """The dialogue as plain text, for simulator and judge prompts."""
+        from simulhausen.transcript_tools import message_line
+
         names = {"user": user_name, "assistant": agent_name}
-        return "\n".join(f"{names[m['role']]}: {m['content']}" for m in self.messages)
+        return "\n".join(
+            message_line(m) if "sender" in m else f"{names[m['role']]}: {m['content']}" for m in self.messages
+        )
 
     # -- tools ------------------------------------------------------------
+
+    def has_complete_tool_visibility(self, *, requests: bool, injected: Collection[int] = ()) -> bool:
+        """Whether every target reply in this prefix carries complete tool evidence."""
+        if self._opaque_tool_activity:
+            return False
+        for index, message in enumerate(self.messages):
+            if message["role"] != "assistant" or index in injected:
+                continue
+            visibility = self._tool_visibility.get(index, AdapterCapabilities())
+            if (visibility.tool_requests if requests else visibility.tool_executions) != "complete":
+                return False
+        return True
 
     def has_tool_call(self, tool_name: str) -> bool:
         """Whether ``tool_name`` ran cleanly at least once.
@@ -516,6 +575,7 @@ class ScenarioState:
                 turn=self.turn_of(tool),
                 execution=tool,
                 status=_tool_status(tool),
+                participant=self._participant_of(tool),
             )
             for tool in self.tool_executions
             if tool.tool_name
@@ -537,6 +597,10 @@ class ScenarioState:
         if origin is None:
             return None
         return sum(1 for message in self.messages[:origin] if message["role"] == "assistant")
+
+    def _participant_of(self, item: object) -> str | None:
+        index = self._origins.get(id(item))
+        return self.messages[index].get("sender") if index is not None else None
 
     def last_tool_call(self, tool_name: str | None = None) -> ToolExecution | None:
         """Most recent clean execution of ``tool_name`` (of any tool when ``None``)."""
@@ -600,6 +664,8 @@ class ScenarioState:
         for tool in self.tool_executions:
             status = _tool_status(tool)
             block = f"Tool: {tool.tool_name or 'unknown'}\nStatus: {status}"
+            if participant := self._participant_of(tool):
+                block += f"\nParticipant: {participant}"
             if tool.tool_args:
                 block += f"\nArguments: {tool.tool_args}"
             result = (tool.result or "").strip()
@@ -765,6 +831,9 @@ class ScenarioResult:
     # 1-based trial number and the number of trials when the scenario came from run_trials().
     trial: int | None = None
     trials: int | None = None
+    # Identity shared with the event stream and any saved transcript.
+    attempt_id: str | None = None
+    artifact_dir: str | None = None
 
     @property
     def status(self) -> ScenarioStatus:

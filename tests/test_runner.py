@@ -1273,9 +1273,10 @@ def _model(model_id: str) -> Model:
 
 
 def _outcome(result: ScenarioResult) -> ScenarioResult:
-    """The result without wall-clock times, which differ between a recorded run and a replay."""
+    """The result without per-attempt IDs and timing, which differ between a recording and its replay."""
     return replace(
         result,
+        attempt_id=None,
         total_time=0.0,
         agent_time=0.0,
         judge_time=0.0,

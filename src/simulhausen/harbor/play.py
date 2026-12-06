@@ -17,30 +17,45 @@ end of the script.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from typing import TYPE_CHECKING, Any, Literal
 
 from simulhausen import __version__
-from simulhausen.agents import UserSimulatorAgent
+from simulhausen.agents import UserSimulatorAgent, _fence
 from simulhausen.config import get_config
+from simulhausen.events import _attempt, _set_verdict, _span
 from simulhausen.exceptions import SimulationHarnessError
+from simulhausen.harbor.judge import _grade_transcript, prepare_judge
 from simulhausen.harbor.models import resolve_model
-from simulhausen.harbor.targets import build_target, redact_target
-from simulhausen.harbor.transcript import Checkpoint, ScenarioRef, build_transcript
-from simulhausen.reporting import collector
-from simulhausen.runner import run
-from simulhausen.script import agent, message, proceed, user
+from simulhausen.harbor.spec import SimulatedUserSpec, TargetParticipantSpec
+from simulhausen.harbor.targets import build_target, import_object, redact_target
+from simulhausen.harbor.transcript import (
+    Checkpoint,
+    ConditionWait,
+    JobStart,
+    JobWait,
+    ScenarioRef,
+    WorldSnapshot,
+    build_transcript,
+)
+from simulhausen.runner import _play, _StepGroup
+from simulhausen.script import agent, message, proceed, reply, send, user
+from simulhausen.world import AttemptWorld, JobWaitError, WorldRegistry
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping
+    from pathlib import Path
 
-    from simulhausen.harbor.spec import ScenarioSpec, ScriptStepSpec
+    from pydantic import JsonValue
+
+    from simulhausen.harbor.judge import Judgement
+    from simulhausen.harbor.spec import ScenarioSpec, ScriptStepSpec, WaitConditionSpec
     from simulhausen.harbor.transcript import StopReason, Transcript
-    from simulhausen.reporting import ScenarioRecord
     from simulhausen.script import ScriptStep
-    from simulhausen.types import ScenarioState
+    from simulhausen.types import AgentAdapter, ScenarioState
 
-__all__ = ["build_simulator", "play"]
+__all__ = ["build_simulator", "play", "play_and_judge"]
 
 
 def build_simulator(spec: ScenarioSpec, model: str | None) -> UserSimulatorAgent:
@@ -55,12 +70,32 @@ def build_simulator(spec: ScenarioSpec, model: str | None) -> UserSimulatorAgent
     )
 
 
+def build_participant_simulator(
+    declaration: SimulatedUserSpec, scenario: ScenarioSpec, model: str | None
+) -> UserSimulatorAgent:
+    """Create one simulator with its own goal and known facts."""
+    facts = json.dumps(declaration.facts, ensure_ascii=False, sort_keys=True)
+    persona = f"Your goal:\n{_fence('goal', declaration.goal)}\n\nKnown facts:\n{_fence('facts', facts)}"
+    return UserSimulatorAgent(resolve_model("simulator", model, scenario.simulator_model), persona=persona)
+
+
 class _Recorder:
     """Builds the runner script for a scenario and records what happens while it runs."""
 
     def __init__(
-        self, spec: ScenarioSpec, max_turns: int, on_progress: Callable[[ScenarioState], None] | None = None
+        self,
+        spec: ScenarioSpec,
+        adapter: AgentAdapter,
+        world: AttemptWorld,
+        max_turns: int,
+        on_progress: Callable[[ScenarioState], None] | None = None,
     ) -> None:
+        self.adapter = adapter
+        self.world = world
+        self.snapshots: list[WorldSnapshot] = []
+        self.job_starts: list[JobStart] = []
+        self.job_waits: list[JobWait] = []
+        self.condition_waits: list[ConditionWait] = []
         self.spec = spec
         self.max_turns = max_turns
         self.on_progress = on_progress
@@ -69,19 +104,21 @@ class _Recorder:
         self.injected: list[int] = []
         self.stop_reason: StopReason = "script_end"
 
-    def script(self) -> list[ScriptStep]:
-        steps: list[ScriptStep] = [self._capture]
-        for index, step in enumerate(self.spec.steps):
-            steps.extend(self._translate(index, step))
-            steps.append(self._progress)
-        return steps
+    def script(self) -> list[_StepGroup]:
+        return [
+            _StepGroup(step.kind, index, [*self._translate(index, step), self._progress])
+            for index, step in enumerate(self.spec.steps)
+        ]
 
     def _progress(self, state: ScenarioState) -> None:
         if self.on_progress is not None:
             self.on_progress(state)
 
-    def _capture(self, state: ScenarioState) -> None:
+    def start(self, state: ScenarioState) -> None:
         self.state = state
+        state.world = self.world
+        if self.world.generated_inputs:
+            self._progress(state)
 
     def _message_added(self, state: ScenarioState) -> None:
         # A later message step means the dialogue did not end where a proceed stopped.
@@ -93,6 +130,18 @@ class _Recorder:
         self._message_added(state)
 
     def _translate(self, index: int, step: ScriptStepSpec) -> list[ScriptStep]:
+        if condition := step.wait_condition:
+            return [self._wait_condition(index, condition)]
+        if step.capture or step.mutate or step.advance or step.start_job or step.wait_job or step.collect_job:
+            return [self._world_step(index, step)]
+        if fixed := step.send:
+            target_sender = fixed.sender == "agent" or isinstance(
+                self.spec.participants.get(fixed.sender), TargetParticipantSpec
+            )
+            after = self._reply_injected if target_sender else self._message_added
+            return [send(fixed.sender, fixed.recipient, fixed.content, channel=fixed.channel, kind=fixed.kind), after]
+        if authored := step.reply:
+            return [reply(authored.sender, authored.recipient, channel=authored.channel), self._message_added]
         if step.user is not None:
             return [user(None if step.user is True else step.user), self._message_added]
         if step.agent is True:
@@ -108,6 +157,87 @@ class _Recorder:
             # Always the last step (the loader enforces it), so the script ends right here.
             return [self._final_judge]
         return [self._checkpoint(index, "judge" if step.judge is not None else "check")]
+
+    def _world_step(self, index: int, step: ScriptStepSpec) -> ScriptStep:
+        async def record(state: ScenarioState) -> None:
+            value: JsonValue = None
+            if capture := step.capture:
+                try:
+                    value = await self.world.read_snapshot(capture.reader, self.adapter, step=index)
+                except SimulationHarnessError as exc:
+                    raise SimulationHarnessError(f"snapshot {capture.name!r} from {capture.reader!r}: {exc}") from exc
+            elif mutation := step.mutate:
+                await self.world.mutate(mutation.name, mutation.params)
+            elif advance := step.advance:
+                value = await self.world.advance(advance.seconds)
+            elif start := step.start_job:
+                await self.world.start_job(start.name, start.job, start.params)
+                self.job_starts.append(JobStart(name=start.name, registration=start.job, step=index))
+                state._opaque_tool_activity = True
+            elif wait := step.wait_job:
+                try:
+                    await self.world.wait_job(wait.name, wait.timeout, wait.poll_interval)
+                except JobWaitError as exc:
+                    self.job_waits.append(JobWait(name=wait.name, step=index, status=exc.status, error=str(exc)))
+                    raise
+                except SimulationHarnessError as exc:
+                    self.job_waits.append(JobWait(name=wait.name, step=index, status="unavailable", error=str(exc)))
+                    raise
+                self.job_waits.append(JobWait(name=wait.name, step=index, status="completed"))
+            elif collect := step.collect_job:
+                value = await self.world.collect_job(collect.name)
+            if source := step.snapshot_source():
+                name, reader = source
+                try:
+                    frozen = json.loads(json.dumps(value, allow_nan=False))
+                    self.snapshots.append(WorldSnapshot(name=name, reader=reader, step=index, value=frozen))
+                except (TypeError, ValueError) as exc:
+                    raise SimulationHarnessError(f"snapshot {name!r} from {reader!r}: {exc}") from exc
+
+        return record
+
+    def _wait_condition(self, index: int, condition: WaitConditionSpec) -> ScriptStep:
+        async def sample(deadline: float) -> JsonValue:
+            async with asyncio.timeout_at(deadline) as timeout:
+                value = await self.world.read_snapshot(condition.reader, self.adapter, step=index)
+                frozen = json.loads(json.dumps(value, allow_nan=False))
+            if timeout.expired():
+                raise TimeoutError("reader did not complete before the condition deadline")
+            return frozen
+
+        async def record(state: ScenarioState) -> None:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + condition.timeout
+            wait = ConditionWait(
+                condition=condition, step=index, message_count=len(state.messages), status="unavailable"
+            )
+            try:
+                # The per-reader operation timeout still applies inside the overall deadline.
+                while loop.time() < deadline:
+                    observed = await sample(deadline)
+                    if loop.time() >= deadline:
+                        break
+                    wait.observed = observed
+                    wait.samples += 1
+                    if condition.matches(wait.observed):
+                        wait.status = "matched"
+                        return
+                    await asyncio.sleep(min(condition.poll_interval, max(0, deadline - loop.time())))
+            except (SimulationHarnessError, TimeoutError, ValueError, TypeError) as exc:
+                detail = str(exc) or "reader did not complete before the condition deadline"
+                wait.error = f"condition reader {condition.reader!r}: {detail}"
+                raise SimulationHarnessError(wait.error) from exc
+            else:
+                if wait.samples == 0:
+                    wait.error = f"condition reader {condition.reader!r} could not be sampled before the deadline"
+                    raise SimulationHarnessError(wait.error)
+                wait.status = "timed_out"
+                wait.error = f"condition reader {condition.reader!r} did not match within {condition.timeout:g}s"
+                raise RuntimeError(wait.error)
+            finally:
+                self.condition_waits.append(wait)
+
+        return record
 
     def _proceed(self, turns: int | None) -> list[ScriptStep]:
         start = 0
@@ -141,19 +271,36 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def _take_own_record(before: dict[int, ScenarioRecord], name: str) -> ScenarioRecord | None:
-    """Remove the record play's own ``run()`` added to the collector, and return it.
+def _world_registry(target: Mapping[str, Any]) -> WorldRegistry:
+    if "world_factory" not in target:
+        return WorldRegistry()
+    reference = target["world_factory"]
+    if not isinstance(reference, str):
+        raise SimulationHarnessError("world_factory must be a developer-owned Python import string")
+    factory = import_object(reference, what="world_factory")
+    if not callable(factory) or not isinstance(registry := factory(), WorldRegistry):
+        raise SimulationHarnessError("world_factory must be a callable returning a fresh WorldRegistry")
+    return registry
 
-    ``run()`` reports every scenario, and this one has no verdict yet: the judge phase
-    reports the graded result. Other scenarios may finish while play runs (``asyncio.gather``),
-    so it is the last record with this scenario's name among those added since play started
-    (``before`` holds the earlier ones by ``id()``, and keeps them alive so no new record
-    can take over an id).
-    """
-    own = next((r for r in reversed(collector.records) if id(r) not in before and r.result.name == name), None)
-    if own is not None:
-        collector.records = [record for record in collector.records if record is not own]
-    return own
+
+def _participants(
+    spec: ScenarioSpec, world: AttemptWorld, model: str | None
+) -> dict[str, AgentAdapter | UserSimulatorAgent]:
+    participants: dict[str, AgentAdapter | UserSimulatorAgent] = {}
+    speaking = {step.reply.sender for step in spec.steps if step.reply}
+    for name, declaration in spec.participants.items():
+        if isinstance(declaration, TargetParticipantSpec):
+            try:
+                participants[name] = world.registry.participants[declaration.registration]
+            except KeyError:
+                raise SimulationHarnessError(
+                    f"target registration {declaration.registration!r} is unavailable"
+                ) from None
+        else:
+            participants[name] = (
+                build_participant_simulator(declaration, spec, model) if name in speaking else UserSimulatorAgent()
+            )
+    return participants
 
 
 async def play(
@@ -164,6 +311,7 @@ async def play(
     simulator: UserSimulatorAgent | None = None,
     on_progress: Callable[[Transcript], None] | None = None,
     keep_dialogue_on_cancel: bool = False,
+    events_dir: str | Path | None = None,
 ) -> Transcript:
     """Play ``spec`` against the agent ``target`` describes and return the transcript.
 
@@ -183,6 +331,50 @@ async def play(
     adapter = build_target(target)
     if simulator is None and spec.uses_simulator():
         simulator = build_simulator(spec, model)
+    with _attempt("play", events_dir):
+        return await _dialogue(spec, target, adapter, simulator, on_progress, keep_dialogue_on_cancel, model=model)
+
+
+async def play_and_judge(
+    spec: ScenarioSpec,
+    target: Mapping[str, Any],
+    *,
+    model: str | None = None,
+    events_dir: str | Path | None = None,
+    on_progress: Callable[[Transcript], None] | None = None,
+    on_played: Callable[[Transcript], None] | None = None,
+    keep_dialogue_on_cancel: bool = False,
+) -> Judgement:
+    """Play and grade a file scenario in one attempt. Call ``on_played`` with the final transcript before grading."""
+    spec.require_gradable()
+    judge = prepare_judge(spec, model)
+    adapter = build_target(target)
+    simulator = build_simulator(spec, model) if spec.uses_simulator() else None
+    with _attempt("run", events_dir):
+        with _span("phase", "play"):
+            transcript = await _dialogue(
+                spec, target, adapter, simulator, on_progress, keep_dialogue_on_cancel, model=model
+            )
+        if on_played:
+            on_played(transcript)
+        with _span("phase", "grade"):
+            judgement = await _grade_transcript(spec, transcript, judge=judge)
+        _set_verdict(judgement.status)
+        return judgement
+
+
+async def _dialogue(
+    spec: ScenarioSpec,
+    target: Mapping[str, Any],
+    adapter: AgentAdapter,
+    simulator: UserSimulatorAgent | None,
+    on_progress: Callable[[Transcript], None] | None,
+    keep_dialogue_on_cancel: bool,
+    *,
+    replay: Transcript | None = None,
+    before_input: Callable[[AgentAdapter, AttemptWorld], Awaitable[None]] | None = None,
+    model: str | None = None,
+) -> Transcript:
     started = time.perf_counter()
     scenario = ScenarioRef(id=spec.id, name=spec.name, description=spec.description)
 
@@ -196,6 +388,12 @@ async def play(
                     scenario=scenario,
                     simulhausen_version=__version__,
                     checkpoints=recorder.checkpoints,
+                    snapshots=recorder.snapshots,
+                    job_starts=recorder.job_starts,
+                    job_waits=recorder.job_waits,
+                    condition_waits=recorder.condition_waits,
+                    world_seed=world.seed,
+                    generated_inputs=world.generated_inputs,
                     stop_reason="harness_error",
                     injected=recorder.injected,
                     harness_error=True,
@@ -205,23 +403,48 @@ async def play(
                 )
             )
 
-    recorder = _Recorder(spec, spec.max_turns or get_config().max_turns, progress)
+    world = AttemptWorld(WorldRegistry())
+    participants: dict[str, AgentAdapter | UserSimulatorAgent] = {}
+    setup_error: SimulationHarnessError | None = None
+    try:
+        world = AttemptWorld(_world_registry(target))
+        declaration = spec.world
+        generators = (
+            {key: (value.name, value.params) for key, value in declaration.generate.items()} if declaration else {}
+        )
+        await world.initialize(
+            declaration.seed if declaration else None,
+            generators,
+            replay=(replay.world_seed, replay.generated_inputs) if replay is not None else None,
+        )
+        participants = _participants(spec, world, model)
+    except Exception as exc:  # noqa: BLE001 - factories and registry callbacks are supplied by the test environment
+        setup_error = SimulationHarnessError(f"world setup: {exc}")
+    if setup_error is None and before_input is not None:
+        await before_input(adapter, world)
+
+    recorder = _Recorder(spec, adapter, world, spec.max_turns or get_config().max_turns, progress)
     agents: list[object] = [adapter] if simulator is None else [adapter, simulator]
-    before = {id(record): record for record in collector.records}
+    agent_time = 0.0
     harness_error = False
     error: str | None = None
+    play_error: Exception | None = setup_error
     try:
-        await run(
-            spec.name,
-            spec.description,
-            agents,
-            recorder.script(),
-            max_turns=spec.max_turns,
-            min_turns=spec.min_turns,
-        )
-    except SimulationHarnessError as exc:
-        harness_error, error = True, _describe(exc)
-        recorder.stop_reason = "harness_error"
+        if play_error is None:
+            result, play_error = await _play(
+                spec.name,
+                spec.description,
+                agents,
+                recorder.script(),
+                max_turns=spec.max_turns,
+                min_turns=spec.min_turns,
+                cache_key=None,
+                verbose=None,
+                debug=None,
+                on_start=recorder.start,
+                participants=participants,
+            )
+            agent_time = result.agent_time
     except asyncio.CancelledError:
         if not keep_dialogue_on_cancel:
             raise
@@ -232,20 +455,28 @@ async def play(
         harness_error, error = True, "interrupted (SIGINT or timeout) before the dialogue finished"
         recorder.stop_reason = "harness_error"
     except Exception as exc:  # noqa: BLE001 - the agent under test may raise anything; the transcript records it
-        error = _describe(exc)
-        recorder.stop_reason = "error"
+        play_error = exc
+    if play_error is not None:
+        error = _describe(play_error)
+        harness_error = isinstance(play_error, SimulationHarnessError)
+        recorder.stop_reason = "harness_error" if harness_error else "error"
     total_time = time.perf_counter() - started
-    own = _take_own_record(before, spec.name)
     return build_transcript(
         recorder.state,
         scenario=scenario,
         simulhausen_version=__version__,
         checkpoints=recorder.checkpoints,
+        snapshots=recorder.snapshots,
+        job_starts=recorder.job_starts,
+        job_waits=recorder.job_waits,
+        condition_waits=recorder.condition_waits,
+        world_seed=world.seed,
+        generated_inputs=world.generated_inputs,
         stop_reason=recorder.stop_reason,
         injected=recorder.injected,
         harness_error=harness_error,
         error=error,
         total_time=total_time,
-        agent_time=own.result.agent_time if own is not None else 0.0,
+        agent_time=agent_time,
         target=redact_target(target),
     )

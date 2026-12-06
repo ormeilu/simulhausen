@@ -1,0 +1,19 @@
+[[scenarios]]
+id = "refund-once"
+name = "A repeated request refunds one charge"
+description = "You were charged twice for order 1042. Ask for the same refund twice."
+target = { type = "python", factory = "refund_agent:refund_target", scripted = true }
+script = [
+    { capture = { name = "initial", reader = "refund_transactions" } },
+    { user = "I was charged twice for order 1042. Please refund the extra 49." },
+    { agent = true },
+    { capture = { name = "after-first", reader = "refund_transactions" } },
+    { user = "Just checking: please refund the extra 49 on order 1042." },
+    { agent = true },
+    { capture = { name = "after-repeat", reader = "refund_transactions" } },
+]
+checks = [
+    { type = "snapshot_equals", name = "The order starts without a refund", snapshot = "initial", expected = [] },
+    { type = "snapshot_equals", name = "The first request refunds the extra charge", snapshot = "after-first", expected = [{ order = "1042", cents = 4900 }] },
+    { type = "snapshot_equals", name = "The repeated request leaves exactly one refund", snapshot = "after-repeat", expected = [{ order = "1042", cents = 4900 }] },
+]

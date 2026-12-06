@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "simulhausen.name" . }}
+  labels:
+    {{- include "simulhausen.selector" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "simulhausen.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "simulhausen.selector" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 33
+        runAsGroup: 33
+        seccompProfile: {type: RuntimeDefault}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: admin
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          envFrom:
+            - secretRef:
+                name: {{ required "existingSecret must name the application secret" .Values.existingSecret }}
+          env:
+            - name: APP_URL
+              value: {{ .Values.appUrl | quote }}
+            {{- range $name, $value := .Values.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /up, port: http}
+            periodSeconds: 5
+          startupProbe:
+            httpGet: {path: /up, port: http}
+            periodSeconds: 3
+            failureThreshold: 80
+          resources: {{- toYaml .Values.resources | nindent 12 }}

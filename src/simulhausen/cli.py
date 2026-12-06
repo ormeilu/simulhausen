@@ -9,7 +9,7 @@ Harbor agents and a CI job need to know:
 * 1: a usage or configuration error, nothing was played, graded or compared;
 * 2: the scenario could not be verified: ``play`` hit a harness failure (the transcript
   is still written), or ``judge``/``run`` came to WARN and wrote no reward;
-* 3: ``report diff --fail-on-regression`` found a regression.
+* 3: ``report diff --fail-on-regression`` found a pass-rate decline with no known change to its comparison basis.
 
 An error of the agent under test is not a harness failure: ``play`` exits 0 and the judge
 grades it FAIL. Harbor records a failed agent phase as an errored trial and retries those
@@ -32,22 +32,23 @@ from typing import TYPE_CHECKING, Final, NoReturn
 
 from simulhausen import __version__
 from simulhausen.diff import diff_reports, load_report
+from simulhausen.events import _EventFileError, event_streams
 from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.export import DEFAULT_ENV, DEFAULT_ORG, DEFAULT_PIP, EXPORT_MODES, ExportOptions, export_tasks
 from simulhausen.harbor.judge import (
     REWARD_MODES,
     WARN_REWARDS,
     judge_transcript,
-    prepare_judge,
     remove_stale_results,
     unreadable_transcript,
     write_judge_outputs,
 )
 from simulhausen.harbor.paths import AGENT_LOGS_DIR, DEFAULT_TRANSCRIPT, REWARD_FILE, TRANSCRIPT_FILE, VERIFIER_LOGS_DIR
-from simulhausen.harbor.play import play
+from simulhausen.harbor.play import play, play_and_judge
 from simulhausen.harbor.spec import load_scenarios, select_scenario
 from simulhausen.harbor.targets import resolve_target_config
 from simulhausen.harbor.transcript import TranscriptError, read_transcript, remove_play_outputs, write_play_outputs
+from simulhausen.watch import watch_command
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -118,7 +119,7 @@ def _finish_judgement(args: argparse.Namespace, judgement: Judgement) -> int:
     for graded in judgement.criteria:
         print(f"  criterion {graded.number} {graded.verdict.status}: {graded.verdict.criterion}")
     for check in judgement.checks:
-        print(f"  check {check.number} {'passed' if check.passed else 'failed'}: {check.label}")
+        print(f"  check {check.number} {check.status}: {check.label}")
     if reward is None:
         print(f"no {REWARD_FILE} written: WARN is not a verdict (--warn-reward zero writes a reward of 0)")
         return EXIT_UNVERIFIED
@@ -147,15 +148,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     spec = _load(args)
     spec.require_gradable()
     target = resolve_target_config(spec, target_json=args.target_json, target_file=args.target_file)
-    judge = prepare_judge(spec, args.model)
 
-    async def play_and_judge() -> Judgement:
-        transcript = await play(spec, target, model=args.model, keep_dialogue_on_cancel=True)
+    def played(transcript: Transcript) -> None:
         write_play_outputs(args.out, transcript)
         _report_play(args.out, transcript)
-        return await judge_transcript(spec, transcript, judge=judge)
 
-    return _finish_judgement(args, asyncio.run(play_and_judge()))
+    judgement = asyncio.run(
+        play_and_judge(
+            spec,
+            target,
+            model=args.model,
+            on_progress=lambda partial: write_play_outputs(args.out, partial),
+            on_played=played,
+            keep_dialogue_on_cancel=True,
+        )
+    )
+    return _finish_judgement(args, judgement)
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -199,6 +207,7 @@ def _cmd_report_diff(args: argparse.Namespace) -> int:
         raise ConfigError(str(exc)) from exc
     outputs = (
         (args.md, diff.to_markdown),
+        (args.comment, diff.to_comment),
         (args.json, lambda: json.dumps(diff.to_dict(), ensure_ascii=False, indent=2)),
     )
     for path, render in outputs:
@@ -206,8 +215,10 @@ def _cmd_report_diff(args: argparse.Namespace) -> int:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(render(), encoding="utf-8")
     print(diff.summary())
-    for delta in diff.regressions:
-        print(f"  regressed: {delta.name}: {delta.change}")
+    for delta in diff.deltas:
+        if delta.outcome != "Unchanged":
+            note = f". {delta.basis_note}." if delta.basis_note else ""
+            print(f"  {delta.outcome}: {delta._display_name()}: {delta._result_label()}{note}")
     return EXIT_REGRESSION if args.fail_on_regression and diff.has_regressions else EXIT_OK
 
 
@@ -226,6 +237,9 @@ def _scenario_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario", required=True, type=Path, metavar="PATH", help="scenario file (.toml or .json)")
     parser.add_argument("--id", metavar="ID", help="scenario to use when the file holds several")
     parser.add_argument("--model", metavar="M", help="agno model string for the simulator and the judge")
+    parser.add_argument(
+        "--events-dir", type=Path, metavar="DIR", help="live JSONL file directory (default: OUT/events)"
+    )
 
 
 def _target_arguments(parser: argparse.ArgumentParser) -> None:
@@ -250,16 +264,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="simulhausen", description="simulhausen: simulation testing for AI agents.")
     parser.add_argument("--version", action="version", version=f"simulhausen {__version__}")
     commands = parser.add_subparsers(metavar="COMMAND", required=True)
+    watch = commands.add_parser("watch", help="follow one attempt's JSONL event stream")
+    watch.add_argument("file", type=Path, metavar="FILE")
+    watch.add_argument("--once", action="store_true", help="show the last recorded state and exit")
+    watch.set_defaults(handler=watch_command)
     report = commands.add_parser("report", help="work with JSON reports", description="Work with --sim-report files.")
     report_commands = report.add_subparsers(metavar="COMMAND", required=True)
     diff_parser = report_commands.add_parser(
         "diff",
         help="compare a run with a baseline run",
-        description="Compare two --sim-report JSON files: which scenarios regressed, improved, appeared or went away.",
+        description="Compare two --sim-report JSON files, including outcome and comparison-basis changes.",
     )
     diff_parser.add_argument("base", type=Path, metavar="BASE", help="the report to measure against (e.g. main)")
     diff_parser.add_argument("head", type=Path, metavar="HEAD", help="the report of this run")
-    diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the markdown comparison to PATH")
+    diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the detailed Markdown artifact to PATH")
+    diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short evidence-free CI comment")
     diff_parser.add_argument("--json", type=Path, metavar="PATH", help="write the comparison as JSON to PATH")
     diff_parser.add_argument(
         "--tolerance",
@@ -269,7 +288,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="how far a scenario's pass rate (0-1) may move before it counts (default: %(default)s)",
     )
     diff_parser.add_argument(
-        "--fail-on-regression", action="store_true", help=f"exit {EXIT_REGRESSION} when a scenario regressed"
+        "--fail-on-regression",
+        action="store_true",
+        help=f"exit {EXIT_REGRESSION} for a pass-rate decline when no change to the comparison basis is known",
     )
     diff_parser.set_defaults(handler=_cmd_report_diff)
     harbor = commands.add_parser(
@@ -355,7 +376,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     with _console_logging():
         try:
+            if hasattr(args, "events_dir"):
+                with event_streams(
+                    args.events_dir or args.out / "events",
+                    on_open=lambda path: print(f"Live events: {path}", file=sys.stderr, flush=True),
+                ):
+                    return args.handler(args)
             return args.handler(args)
         except ConfigError as exc:
             print(f"simulhausen: error: {exc}", file=sys.stderr)
             return EXIT_USAGE
+        except _EventFileError as exc:
+            print(f"simulhausen: {exc}", file=sys.stderr)
+            return EXIT_UNVERIFIED

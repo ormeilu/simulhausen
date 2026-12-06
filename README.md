@@ -12,8 +12,8 @@ verdict and one reason per criterion.
 The agent under test can be built with [agno](https://github.com/agno-agi/agno), LangChain, LangGraph or Deep
 Agents, CrewAI, the OpenAI Agents SDK, the Claude Agent SDK, Google ADK, Pydantic AI, LlamaIndex, smolagents,
 CAMEL, AutoGen, AG2, Microsoft Agent Framework, Strands, Haystack or DSPy, or sit behind an HTTP API (AgentOS,
-OpenAI-compatible, A2A, LangGraph Platform). Tool assertions, token usage and reports work the same for all of
-them.
+OpenAI-compatible, A2A, LangGraph Platform). The evidence available for tool assertions and token usage depends on the adapter and the endpoint.
+Use the [adapter capabilities](docs/adapter-evidence.md) to choose which assertions the target can support.
 
 The API follows [LangWatch Scenario](https://github.com/langwatch/scenario), minus the cloud: no LangWatch
 account, no tracing backend, no litellm. The user simulator and the judge are plain agno agents on whatever
@@ -37,6 +37,12 @@ result = await sim.run(
 )
 assert result.success, result.failure_summary()
 ```
+
+## Self-hosted scenario admin
+
+Run `./deploy/quickstart` for the Laravel Rust web application with Inertia and React. QA can edit and publish scenarios, follow attempts, inspect the state used by a criterion, compare runs and review judge decisions. A Python runner connects from the agent's network. Git-based pytest runs work locally without an account. See the [Compose, Swarm and Helm installation guide](deploy/README.md) for deployment, authentication and the refund walkthrough, the [runner registry](docs/runner.md) for private environments, and [pinned CI suites](docs/ci-suites.md) for offline execution.
+
+The [design](docs/design/scenario-testing.md) and [glossary](GLOSSARY.md) define scenarios, attempts, evidence and suite decisions. The [comparison with LangWatch Scenario and other frameworks](docs/research/scenario-testing.md) explains the SDK choice. The [acceptance guide](docs/design/acceptance.md) shows how to verify an installation with the duplicate-refund control.
 
 ## Install
 
@@ -622,7 +628,7 @@ asyncio_mode = "auto"
 uv run pytest -m simulation                    # failures fail the run
 uv run pytest -m simulation --sim-benchmark \
   --sim-report reports/simulations.json \
-  --sim-report-md reports/simulations.md       # always exits 0, writes reports
+  --sim-report-md reports/simulations.md       # reports scenario failures without failing the job
 uv run pytest -m simulation --sim-report reports/simulations.json \
   --sim-report-evidence                        # JSON with each judge call's evidence
 uv run pytest -m simulation -k refund -s --sim-debug  # you type the user's messages
@@ -649,9 +655,60 @@ for scenario in report["scenarios"]:
         )
 ```
 
-Benchmark mode is for CI jobs that should stay green and post the outcome instead. After any run with
+Benchmark mode is for CI jobs that publish scenario failures as a report. A failed test call is eligible
+only when that test recorded an unsuccessful scenario. Unit-test failures and setup or teardown errors still fail CI. After any run with
 simulations, a rich table with every scenario, its verdicts, tools and dialogue is printed. With
 `pytest-rerunfailures` only the last attempt is reported.
+
+### Enforcing a release policy
+
+Use `--sim-gate=gate.toml` when CI should tolerate a measured failure rate across ordinary scenarios.
+Each scenario gets one vote, regardless of how many trials it runs. The following policy requires
+four successes out of five judged attempts for an ordinary scenario. If a judge is unavailable,
+the attempt counts against verification coverage. A critical product failure blocks the run even
+when later trials pass.
+
+```toml
+trial_pass_rate = 0.80
+min_judged_fraction = 1.0
+min_verification = 0.95
+fail_below = 0.95
+warn_below = 0.99
+
+[[scenario]]
+test_id = "refund-once.toml::refund-once"
+name = "A repeated request refunds one charge"
+critical = true
+```
+
+In this example, a suite with 100 verified ordinary scenarios and 97 passing gets WARN and exits
+successfully. With 94 passing it gets FAIL. A missing required critical case also blocks. The
+case inventory uses the exact pytest node ID and scenario name. List the cases a particular CI job
+promises to run, including those whose disappearance it must catch. Unlisted scenarios that run
+participate as ordinary cases. Thresholds default to 1.0, and equality meets a threshold.
+
+For Python tests, use the `sim_gate` fixture as `sim_gate(await sim.run_trials(...))` to delegate the
+scenario verdict to the active policy. Without a policy the fixture asserts success. Normal pytest
+assertions and setup errors keep their usual exit behaviour. JSON and Markdown reports include the
+gate decision even when it fails. With a gate, the pytest item count tells you how many test bodies
+ran successfully. A test body can complete and record a product failure. Read the suite gate and
+the process exit code for the merge decision. Use independent trials within a run to measure reliability.
+
+Give the merge-request job the critical paths and the policy that requires them. Schedule a
+separate job with the broader selection and its own trial count and thresholds. This repository
+runs the refund control once for a merge request. The nightly job runs five independent attempts
+each for the refund and delivery controls and keeps their reports and attempt evidence.
+[Merge workflow](.github/workflows/ci.yml) · [Nightly workflow](.github/workflows/nightly-scenarios.yml)
+
+### Watching an attempt
+
+Run pytest with `-s --sim-events=reports/events` to print the path to each event stream as it opens.
+In a second terminal, run `simulhausen watch FILE` with that path. The current call and its elapsed
+time update during silence. Use `simulhausen watch FILE --once` to inspect a completed or interrupted
+attempt. Events record operation names, nesting, timing and completion. Built-in HTTP adapters record each outgoing POST and retry
+using its public operation name or route template. A custom adapter can wrap an actual call in
+`with sim.event_span("tool", "issue_refund"):` to show when that operation started. Use fixed
+operation names in spans. The separate transcript and snapshot artifacts can contain customer data.
 
 Parallel runs work with `pytest-xdist` (`-n 4`): each worker is its own process with its own event loop, and
 the controller merges every worker's results into one report. Prefer that to `asyncio.gather` inside a test,
@@ -672,23 +729,41 @@ A pass rate of 88% says little until you know it was 93% before your change. `si
 two JSON reports:
 
 ```bash
-simulhausen report diff reports/main.json reports/pr.json --md reports/diff.md --fail-on-regression
+simulhausen report diff reports/main.json reports/pr.json \
+  --md reports/diff.md --json reports/diff.json --comment reports/comment.md --fail-on-regression
 ```
 
 ```text
-pass rate 93% -> 88%; 2 regressed, 1 improved, 1 new, 171 unchanged
-  regressed: refund: asks for the order number: PASS → FAIL
-  regressed: booking: no double charge: 5/5 passed → 3/5 passed
+pass rate 93% -> 88%; 1 newly failing, 1 fixed, 1 with a lower pass rate, 171 unchanged
+  Newly failing: refund: PASS → FAIL. Changed: criteria. Unknown provenance: inputs.
+  Fixed: cancellation: FAIL → PASS
+  Pass rate fell: booking: 4/5 passed → 3/5 passed
 ```
 
-Scenarios are matched by test id and name. A scenario is `regressed` or `improved` when its pass rate moved,
-`new` or `removed` when only one report has it, `unverified` when this run has no verdict for it (every trial
-WARN) and `verified` when the baseline had none. Scenarios played with `run_trials` are compared by their pass
-rate over the judged trials, and `--tolerance 0.2` lets one trial out of five go the other way without counting.
-The markdown (`--md`) lists the regressions first, each with the criteria that failed and the failure reason,
-then the pass rate, time and agent tokens of both runs; it starts with a hidden `<!-- simulhausen-diff -->`
-marker. `--json` writes the same comparison as data. The command exits 0, or 3 with `--fail-on-regression` when
-something regressed, and 1 when a file is not a report. From Python: `simulhausen.diff.diff_reports(base, head)`.
+Cases from published suites are matched by the source record ID across releases, including when a display
+name or pytest node ID changes. Other cases are matched by pytest test ID and scenario name. When both reports
+have case decisions from a gate, the comparison shows those transitions alongside outcomes over the judged
+attempts. `--tolerance 0.2` lets one trial out of five go the other way without counting as pass-rate movement.
+WARN attempts do not count toward the rate. Cases with no judged attempts are shown as unverified, including
+cases that were scheduled but recorded no attempts.
+
+The comparison reports recorded changes to the scenario, criteria, judge and initial inputs. Declarative
+pytest reports include fingerprints of the declaration, criteria and check configuration, configured judge
+settings, and any generated inputs and leading captures. Registered checks contribute their installed
+provider identity and version when available. Older reports and unrecorded components show unknown provenance.
+A newly failing case describes a change in outcome. When its comparison basis changed, the output reports
+that change alongside the outcome.
+
+Keep the detailed Markdown (`--md`) and JSON (`--json`) in artifacts. Publish `--comment` for a bounded
+note with case and attempt identifiers, provenance status and a link to the current CI job where available.
+Both Markdown outputs start with a hidden `<!-- simulhausen-diff -->` marker. From Python, use
+`simulhausen.diff.diff_reports(base, head)`. The JSON `kind` and `counts` describe the raw pass-rate
+comparison. Use `outcome` for the displayed case transition and `basis` for the recorded provenance status.
+
+The command exits `0` on success and `1` for an invalid report or option. With `--fail-on-regression`, it
+exits `3` when a matched case's pass rate fell beyond the tolerance and no change to its comparison basis
+was detected. This includes reports with unknown provenance for compatibility. Exit `3` signals a decline
+in observed results. Attributing the decline to the product requires comparable evidence.
 
 On GitHub Actions, keep the report of the default branch as an artifact or in a cache and compare against it:
 
@@ -699,20 +774,57 @@ On GitHub Actions, keep the report of the default branch as an artifact or in a 
 
 ### Reports in pull requests
 
-The markdown report starts with a hidden `<!-- simulhausen-report -->` marker and a headline such as
+Use `--sim-report-comment` to generate a short GitHub or GitLab comment with a decision, counts and
+case identifiers. Keep the full Markdown (`--sim-report-md`), JSON and attempt directories in CI artifacts
+when the team needs the dialogue or database evidence. Both Markdown formats use the hidden
+`<!-- simulhausen-report -->` marker. The full report has a headline such as
 `🟡 88% ▓▓▓▓▓▓▓▓▓░ · PASS 154 / FAIL 21`. The emoji follows the pass rate (🟢 from 90% with no WARN, 🟡 from
 75%, 🔴 below), since one failure out of 175 is noise, not a regression. The bar shows passed, not verified and
-failed scenarios out of all of them. On GitHub Actions:
+failed scenarios out of all of them. On GitHub Actions, give the trusted job `pull-requests: write`
+permission and publish the comment even when the gate exits nonzero:
 
 ```yaml
-- run: uv run pytest -m simulation --sim-benchmark --sim-report-md reports/simulations.md
-- if: github.event_name == 'pull_request'
+- run: uv run pytest -m simulation --sim-benchmark --sim-report-comment reports/simulations.md
+- if: always() && github.event_name == 'pull_request' && hashFiles('reports/simulations.md') != ''
   run: gh pr comment ${{ github.event.pull_request.number }} --body-file reports/simulations.md
   env:
     GH_TOKEN: ${{ github.token }}
 ```
 
 The report links the CI job when `CI_JOB_URL` (GitLab) or the `GITHUB_*` run variables are set.
+On GitLab, if you archive the directory written by `--sim-artifacts` under `CI_PROJECT_DIR`,
+the comment also links to the affected attempt's directory in the artifact browser.
+
+On GitLab, this job runs the checked-in refund example. It assumes a runner with `uv` and an
+authenticated `glab` allowed to comment on the project. The job publishes the compact result even
+when the gate blocks the merge. If the preceding release's JSON report is available at
+`reports/baseline.json`, pytest adds its comparison to the same note. Detailed evidence is available
+in the job artifacts.
+
+```yaml
+refund-scenarios:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    PYTHONPATH: examples
+  script:
+    - |
+      set --
+      if test -s reports/baseline.json; then
+        set -- --sim-report-baseline=reports/baseline.json
+      fi
+      uv run pytest examples/refund-once.toml --sim-gate=examples/refund-gate.toml \
+        --sim-report=reports/result.json --sim-artifacts=reports/attempts \
+        --sim-report-comment=reports/comment.md "$@"
+  after_script:
+    - if test -s reports/comment.md; then glab mr note create "$CI_MERGE_REQUEST_IID" < reports/comment.md; fi
+  artifacts:
+    when: always
+    access: developer
+    paths: [reports/]
+```
+
+GitLab accepts the generated Markdown on standard input. [GitLab CLI documentation](https://docs.gitlab.com/cli/mr/note/create/)
 
 ## Harbor
 
@@ -786,14 +898,103 @@ keys are errors, so a typo cannot drop your criteria. Without a script the simul
 | `judge = true` | the final verdict; the dialogue stops here, so it must be the last step |
 
 Checks replace script assertions. They run in the judge phase, `checks` on the whole dialogue and `check` steps
-on the dialogue up to their step: `tool_called`, `tool_not_called`, `tools_in_order` (`tools = [...]`, a
-subsequence) and `reply_contains` / `reply_not_contains` (`text = "..."`, case-insensitive unless
-`case_sensitive = true`, on the replies of the agent under test; a reply the script injected with `agent = "text"`
-or an assistant `message` does not count). Tool checks count only clean executions, like `has_tool_call`.
+on the dialogue up to their step. `tool_called` and `tools_in_order` require clean executions, like
+`has_tool_call`. `tool_not_called` fails if the tool was requested, including a failed or paused call.
+An assertion about absent evidence is inconclusive unless every relevant turn reports complete visibility.
+See the [adapter evidence matrix](docs/adapter-evidence.md) for what each adapter can establish.
+
+`reply_contains` and `reply_not_contains` search target replies. Specify `text` and optionally
+`case_sensitive = true`. Scripted assistant messages are excluded. Every deterministic check accepts an
+optional unique `name`, retained alongside the outcome and the referenced snapshot, if any.
 
 Two things differ from a Python run. The dialogue is played without a judge, so a `proceed` ends only when the
 simulator reports the goal reached, at `max_turns` or after its `turns` (`min_turns` has no effect), and a
 failed checkpoint does not stop the dialogue: everything is graded afterwards, and any failure fails the scenario.
+
+### Checking changes to the test world
+
+The [repeated refund scenario](examples/refund-once.toml) asks for the same refund twice and reads the SQLite
+transactions before the request, after the first request and after the repeat. Its `capture` steps select a named
+reader on the target adapter. An adapter implements `async def read_snapshot(self, reader)` and returns JSON
+data from the test service or database. Each capture has its own unique name and is frozen at that step. A
+`snapshot_equals` check compares it against the declared JSON value, with array order preserved. Missing
+evidence or a failed reader produces WARN. The snapshots travel in `transcript.json` and remain gradeable
+after the target is gone. Capture only the projection you intend to retain in the report.
+
+### Registered worlds, background jobs and participants
+
+The [delayed shipment scenario](examples/delayed-delivery.toml) talks to a desk and a warehouse, starts a
+dispatch job, advances an owned fake scheduler and checks the dispatch receipt. Run it without a model:
+
+```sh
+PYTHONPATH=examples uv run simulhausen harbor run --scenario examples/delayed-delivery.toml --out reports/delivery
+```
+
+In the developer-owned target settings, `world_factory = "module:factory"` names a callable that builds a
+fresh [`WorldRegistry`](src/simulhausen/world.py) per attempt. Its callbacks can close over test services or
+per-attempt fixture data. In a registered environment the scenario selects the target by name. Declare
+generator names and inputs under `world.generate`, with an optional `world.seed`. The registry initializer
+receives the generated JSON before the target gets input. The transcript retains the seed and actual inputs.
+Repeating a compatible attempt restores those inputs and runs the initializer. Regrading reads the saved
+evidence. Give each callback only the data that belongs in scenario artifacts.
+
+| Step | What it does |
+| --- | --- |
+| `mutate = { name = "set_inventory", params = { stock = 0 } }` | Call a registered world mutation. |
+| `capture = { name = "stock", reader = "inventory" }` | Save JSON from a registered observation, or from the target adapter's snapshot reader. |
+| `start_job = { name = "shipment", job = "dispatch_order", params = { delay_seconds = 120 } }` | Start a registered job and retain its handle for later steps. |
+| `advance = { seconds = 120, snapshot = "timer_summary" }` | Invoke the fixture's virtual-clock hook and optionally retain its returned JSON, such as timers crossed and jobs executed. |
+| `wait_job = { name = "shipment", timeout = 0.25, poll_interval = 0.01 }` | Poll the job on real time. Completion passes this check. A healthy job still pending at the deadline or one reporting product failure fails it. An unavailable or broken probe makes it unverified. |
+| `wait_condition = { reader = "order_status", expected = "shipped", timeout = 2, poll_interval = 0.1 }` | Poll a registered world observation or adapter snapshot reader until its JSON value equals `expected`. The real-time deadline also bounds in-flight reads. A healthy mismatch at the deadline fails the checkpoint, while an unavailable reader makes it unverified. The transcript retains the last valid observation and the outcome for offline grading. |
+| `collect_job = { name = "shipment", snapshot = "receipt" }` | Collect JSON from a job that completed and retain it as a snapshot. |
+| `send = { sender = "customer", recipient = "warehouse", channel = "chat", content = "Any news?" }` | Deliver fixed content. For an external event use `sender = "world", kind = "event"`. |
+| `reply = { sender = "warehouse", recipient = "customer", channel = "chat" }` | Ask a named target or simulated user to produce a reply. |
+
+Use async callbacks for I/O. The registry's `operation_timeout` bounds each async fixture operation,
+including the final health probe when waiting. Virtual clock advances call the fixture's scheduler and leave
+the real deadline untouched. An observation or job receipt can be checked with `snapshot_equals` after the
+live environment is gone.
+
+Declare `participants.<name>` with `type = "target"`, a `registration` key in the world's adapter registry,
+and `channels`. For `type = "simulated_user"`, give the participant a `goal`, `facts` and `channels`. A named
+simulated user sees only messages and events involving it. Targets each get a separate conversation per
+channel. Use `send` to interleave fixed dialogue with generated `reply` steps. Adapters using transcript
+history can replay a fixed assistant reply into the target's next request. The compact `user`, `agent` and
+`proceed` steps still work for ordinary two-party scripts. Python scripts can use `sim.send` and `sim.reply`
+with `sim.run(..., participants={...})`.
+
+The [HTTP inventory integration test](tests/test_external_world_http.py) shows a fixture service and a
+separate HTTP agent. The developer's world factory allocates one inventory namespace and one
+`openai_chat_adapter` per attempt, giving both the observation callbacks and the agent the same namespace.
+Two attempts start with seven items, use `mutate` to set different quantities between turns, and get
+different replies. The verifier can regrade both transcripts after the fixture service and the agent stop.
+Use the same registry pattern with a mock service reachable from a remote worker.
+
+From the checkout, run the offline control with fixed user messages, real database writes and no model key:
+
+```sh
+PYTHONPATH=examples uv run simulhausen harbor run --scenario examples/refund-once.toml --out reports/refund
+```
+
+The [pytest example](examples/test_refund_scenarios.py) uses the same declaration with the Agno target.
+QA can also run the file directly. This runs two isolated attempts using the scripted target, saves the
+database observations and trace for each, and applies the [critical refund policy](examples/refund-gate.toml).
+
+```sh
+PYTHONPATH=examples uv run pytest examples/refund-once.toml --sim-trials=2 \
+  --sim-gate=examples/refund-gate.toml --sim-artifacts=reports/refund-attempts \
+  --sim-report=reports/refund.json --sim-report-md=reports/refund.md
+```
+
+Pytest discovers files named `*.scenario.toml` and `*.scenario.json` in its normal collection paths.
+Other scenario files can be passed explicitly. Each scenario is a separate `file::scenario-id` item
+marked `simulation`. A declarative item runs one attempt by default. Each repeat calls the target
+factory again. The JSON report links each attempt to its artifact directory through `artifact_dir`.
+
+On a Docker host, `sh examples/harbor/check_refund.sh reports-refund-test` builds the current wheel and checks
+both a correct implementation and a deliberately faulty one in separate Harbor trials. Give it a new output
+directory. The faulty trial must report exactly two transactions after the repeat and a failed final check.
+In both variants the offline target returns the same confirmation message.
 
 ### Targets
 
@@ -1202,3 +1403,7 @@ just precommit   # every prek hook
 
 Apache-2.0, see [LICENSE](https://github.com/ormeilu/simulhausen/blob/main/LICENSE). simulhausen began as a local reimplementation of LangWatch Scenario
 (Apache-2.0, Copyright LangWatch); its API and parts of its prompts follow Scenario. See [NOTICE](https://github.com/ormeilu/simulhausen/blob/main/NOTICE).
+
+### Admin design tooling
+
+The project includes the Impeccable skill for Codex and declares its official marketplace plugin for Claude Code. Its design context lives in [PRODUCT.md](PRODUCT.md) and [DESIGN.md](DESIGN.md). Start a new Codex session after installing or updating project skills. To enable the edit-time checks for your checkout, run `.agents/skills/impeccable/scripts/impeccable hooks on`. To refresh the official distribution, run `npx impeccable@latest install --project --providers=codex --yes --force` from the repository root.

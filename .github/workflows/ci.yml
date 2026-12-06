@@ -34,6 +34,81 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
       - run: uv run pytest --cov-fail-under=95
+  admin:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin-rust
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: simulhausen_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CARGO_BUILD_BUILD_DIR: "{workspace-root}/target"
+      CARGO_INCREMENTAL: 0
+      DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/simulhausen_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.0"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: admin-rust -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo check --locked --no-default-features
+      - run: cargo test --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: admin-rust/package-lock.json
+      - run: npm ci
+      - run: npm run types:check
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: python3 tests/postgres_smoke.py
+  refund-scenario:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run the QA declaration through pytest with its critical gate
+        env:
+          PYTHONPATH: examples
+        run: >-
+          uv run pytest examples/refund-once.toml --sim-gate=examples/refund-gate.toml
+          --sim-artifacts=refund-pytest/attempts --sim-report=refund-pytest/report.json
+          --sim-report-comment=refund-pytest/comment.md
+      - name: Show the gate in the job summary
+        if: always() && hashFiles('refund-pytest/comment.md') != ''
+        run: cat refund-pytest/comment.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: refund-pytest
+          path: refund-pytest
+      - run: sh examples/harbor/check_refund.sh "$RUNNER_TEMP/refund-scenario"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: refund-scenario
+          path: ${{ runner.temp }}/refund-scenario/jobs
   # Each framework adapter against the real library with a scripted model: no network, no API keys.
   # The frameworks are not in uv.lock; every job installs the latest release into its own overlay,
   # so a breaking release of one framework shows up here and nowhere else.

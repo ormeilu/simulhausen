@@ -26,7 +26,16 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from simulhausen.harbor.errors import ConfigError
 
@@ -41,6 +50,7 @@ __all__ = [
     "JudgeCheckpointSpec",
     "MessageSpec",
     "ProceedSpec",
+    "RegisteredCheck",
     "ReplyContainsCheck",
     "ReplyNotContainsCheck",
     "ScenarioSpec",
@@ -86,7 +96,11 @@ class _Data(BaseModel):
 # -- checks --------------------------------------------------------------------
 
 
-class ToolCalledCheck(_Data):
+class _NamedCheck(_Data):
+    name: str | None = Field(default=None, min_length=1)
+
+
+class ToolCalledCheck(_NamedCheck):
     """Passes when ``tool`` ran cleanly at least once (``ScenarioState.has_tool_call``)."""
 
     type: Literal["tool_called"]
@@ -95,12 +109,14 @@ class ToolCalledCheck(_Data):
     def describe(self) -> str:
         return f"tool {self.tool!r} was called"
 
-    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool:
-        return state.has_tool_call(self.tool)
+    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool | None:
+        if state.has_tool_call(self.tool):
+            return True
+        return False if state.has_complete_tool_visibility(requests=False, injected=injected) else None
 
 
-class ToolNotCalledCheck(_Data):
-    """Passes when ``tool`` never ran cleanly; a call that errored or is paused does not count."""
+class ToolNotCalledCheck(_NamedCheck):
+    """Passes when complete evidence establishes that the tool was never requested."""
 
     type: Literal["tool_not_called"]
     tool: str = Field(min_length=1)
@@ -108,11 +124,13 @@ class ToolNotCalledCheck(_Data):
     def describe(self) -> str:
         return f"tool {self.tool!r} was not called"
 
-    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool:
-        return not state.has_tool_call(self.tool)
+    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool | None:
+        if state.tool_calls(self.tool, include_errors=True):
+            return False
+        return True if state.has_complete_tool_visibility(requests=True, injected=injected) else None
 
 
-class ToolsInOrderCheck(_Data):
+class ToolsInOrderCheck(_NamedCheck):
     """Passes when the tools ran in this order; other calls may sit between them."""
 
     type: Literal["tools_in_order"]
@@ -121,11 +139,13 @@ class ToolsInOrderCheck(_Data):
     def describe(self) -> str:
         return "tools ran in order: " + " -> ".join(self.tools)
 
-    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool:
-        return state.has_tool_calls_in_order(self.tools)
+    def evaluate(self, state: ScenarioState, injected: Collection[int] = ()) -> bool | None:
+        if state.has_tool_calls_in_order(self.tools):
+            return True
+        return False if state.has_complete_tool_visibility(requests=False, injected=injected) else None
 
 
-class ReplyContainsCheck(_Data):
+class ReplyContainsCheck(_NamedCheck):
     """Passes when any reply of the agent under test contains ``text`` (case-insensitive
     unless ``case_sensitive``); replies at the ``injected`` indices do not count."""
 
@@ -140,7 +160,7 @@ class ReplyContainsCheck(_Data):
         return any(_contains(reply, self.text, self.case_sensitive) for reply in _agent_replies(state, injected))
 
 
-class ReplyNotContainsCheck(_Data):
+class ReplyNotContainsCheck(_NamedCheck):
     """Passes when no reply of the agent under test contains ``text`` (case-insensitive
     unless ``case_sensitive``); replies at the ``injected`` indices do not count."""
 
@@ -155,8 +175,107 @@ class ReplyNotContainsCheck(_Data):
         return not any(_contains(reply, self.text, self.case_sensitive) for reply in _agent_replies(state, injected))
 
 
+class SnapshotEqualsCheck(_NamedCheck):
+    """Compare the JSON value of a named capture with an expected value."""
+
+    type: Literal["snapshot_equals"]
+    snapshot: str = Field(min_length=1)
+    expected: JsonValue
+
+    @model_serializer
+    def _serialize(self) -> dict[str, JsonValue]:
+        # A required JSON null survives the scenario export's exclude_none=True.
+        data: dict[str, JsonValue] = {"type": self.type, "snapshot": self.snapshot, "expected": self.expected}
+        if self.name is not None:
+            data["name"] = self.name
+        return data
+
+    def describe(self) -> str:
+        return f"snapshot {self.snapshot!r} equals {json.dumps(self.expected, sort_keys=True)}"
+
+
+class RegisteredCheck(_NamedCheck):
+    """Run a deterministic check supplied by an installed developer package."""
+
+    type: Literal["registered"]
+    check: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    params: dict[str, JsonValue] = Field(default_factory=dict)
+    snapshot: str | None = Field(default=None, min_length=1)
+
+    def describe(self) -> str:
+        return f"registered check {self.check!r}"
+
+
+class CaptureSpec(_Data):
+    """Read the named world projection at this script step and retain it under a unique name."""
+
+    name: str = Field(min_length=1)
+    reader: str = Field(min_length=1)
+
+
+class OperationSpec(_Data):
+    """A named developer registration with scenario-authored parameters."""
+
+    name: str = Field(min_length=1)
+    params: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class WorldSpec(_Data):
+    seed: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    generate: dict[str, OperationSpec] = Field(default_factory=dict)
+
+
+class AdvanceSpec(_Data):
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    snapshot: str | None = Field(default=None, min_length=1)
+
+
+class StartJobSpec(_Data):
+    name: str = Field(min_length=1)
+    job: str = Field(min_length=1)
+    params: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class WaitJobSpec(_Data):
+    name: str = Field(min_length=1)
+    timeout: float = Field(gt=0, allow_inf_nan=False)
+    poll_interval: float = Field(default=0.1, gt=0, allow_inf_nan=False)
+
+
+class WaitConditionSpec(_Data):
+    """Wait for a named reader to return an author's expected JSON value."""
+
+    reader: str = Field(min_length=1)
+    expected: JsonValue
+    timeout: float = Field(gt=0, allow_inf_nan=False)
+    poll_interval: float = Field(default=0.1, gt=0, allow_inf_nan=False)
+
+    @model_serializer
+    def _serialize(self) -> dict[str, JsonValue]:
+        return {
+            "reader": self.reader,
+            "expected": self.expected,
+            "timeout": self.timeout,
+            "poll_interval": self.poll_interval,
+        }
+
+    def matches(self, value: JsonValue) -> bool:
+        return json.dumps(value, sort_keys=True) == json.dumps(self.expected, sort_keys=True)
+
+
+class CollectJobSpec(_Data):
+    name: str = Field(min_length=1)
+    snapshot: str = Field(min_length=1)
+
+
 CheckSpec = Annotated[
-    ToolCalledCheck | ToolNotCalledCheck | ToolsInOrderCheck | ReplyContainsCheck | ReplyNotContainsCheck,
+    ToolCalledCheck
+    | ToolNotCalledCheck
+    | ToolsInOrderCheck
+    | ReplyContainsCheck
+    | ReplyNotContainsCheck
+    | SnapshotEqualsCheck
+    | RegisteredCheck,
     Field(discriminator="type"),
 ]
 
@@ -189,7 +308,52 @@ class MessageSpec(_Data):
     content: str
 
 
-STEP_KINDS: tuple[str, ...] = ("user", "agent", "proceed", "judge", "check", "message")
+class _ParticipantSpec(_Data):
+    channels: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=lambda: ["chat"], min_length=1)
+
+
+class TargetParticipantSpec(_ParticipantSpec):
+    type: Literal["target"]
+    registration: str = Field(min_length=1)
+
+
+class SimulatedUserSpec(_ParticipantSpec):
+    type: Literal["simulated_user"]
+    goal: str = Field(min_length=1)
+    facts: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+ParticipantSpec = Annotated[TargetParticipantSpec | SimulatedUserSpec, Field(discriminator="type")]
+
+
+class AddressSpec(_Data):
+    sender: str = Field(min_length=1)
+    recipient: str = Field(min_length=1)
+    channel: str = Field(default="chat", min_length=1)
+
+
+class SendSpec(AddressSpec):
+    content: str
+    kind: Literal["message", "event"] = "message"
+
+
+STEP_KINDS: tuple[str, ...] = (
+    "user",
+    "agent",
+    "proceed",
+    "judge",
+    "check",
+    "message",
+    "capture",
+    "mutate",
+    "advance",
+    "start_job",
+    "wait_job",
+    "wait_condition",
+    "collect_job",
+    "send",
+    "reply",
+)
 
 
 class ScriptStepSpec(_Data):
@@ -207,6 +371,25 @@ class ScriptStepSpec(_Data):
     judge: JudgeCheckpointSpec | Literal[True] | None = None
     check: CheckSpec | None = None
     message: MessageSpec | None = None
+    capture: CaptureSpec | None = None
+    mutate: OperationSpec | None = None
+    advance: AdvanceSpec | None = None
+    start_job: StartJobSpec | None = None
+    wait_job: WaitJobSpec | None = None
+    wait_condition: WaitConditionSpec | None = None
+    collect_job: CollectJobSpec | None = None
+    send: SendSpec | None = None
+    reply: AddressSpec | None = None
+
+    def snapshot_source(self) -> tuple[str, str] | None:
+        """The name and source of any observation this step retains."""
+        if self.capture:
+            return self.capture.name, self.capture.reader
+        if self.advance and self.advance.snapshot:
+            return self.advance.snapshot, "clock:advance"
+        if self.collect_job:
+            return self.collect_job.snapshot, f"job:{self.collect_job.name}"
+        return None
 
     @model_validator(mode="after")
     def _exactly_one_action(self) -> Self:
@@ -261,6 +444,8 @@ class ScenarioSpec(_Data):
     # None: a single proceed step, the simulator and the agent talk freely.
     script: list[ScriptStepSpec] | None = Field(default=None, min_length=1)
     target: dict[str, Any] | None = None
+    world: WorldSpec | None = None
+    participants: dict[str, ParticipantSpec] = Field(default_factory=dict)
     simulator_model: str | None = None
     judge_model: str | None = None
 
@@ -290,12 +475,51 @@ class ScenarioSpec(_Data):
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        reserved = {"user", "agent", "world"}
+        invalid_names = {name for name in self.participants if not name.strip()} | (reserved & self.participants.keys())
+        if invalid_names:
+            raise ValueError(f"invalid or reserved participant names: {sorted(invalid_names)}")
+        channels = {"agent": ["chat"], "user": ["chat"], **{n: p.channels for n, p in self.participants.items()}}
+        captures: set[str] = set()
+        jobs: set[str] = set()
+        waited: set[str] = set()
         for index, step in enumerate(self.script or []):
+            if address := step.send or step.reply:
+                world_event = step.send is not None and step.send.kind == "event" and address.sender == "world"
+                if address.sender == address.recipient:
+                    raise ValueError(f"script[{index}] sender and recipient must be different")
+                for name in [address.recipient] if world_event else [address.sender, address.recipient]:
+                    if name not in channels or address.channel not in channels[name]:
+                        raise ValueError(f"script[{index}] participant {name!r} has no channel {address.channel!r}")
+            if source := step.snapshot_source():
+                name, _ = source
+                if name in captures:
+                    raise ValueError(f"duplicate capture name {name!r}")
+                captures.add(name)
+            if started := step.start_job:
+                if started.name in jobs:
+                    raise ValueError(f"script[{index}] starts job {started.name!r} more than once")
+                jobs.add(started.name)
+            if wait := step.wait_job:
+                if wait.name not in jobs:
+                    raise ValueError(f"script[{index}] waits for job {wait.name!r} before starting it")
+                waited.add(wait.name)
+            if (collected := step.collect_job) and collected.name not in waited:
+                raise ValueError(f"script[{index}] collects job {collected.name!r} before waiting for it")
+            if isinstance(step.check, SnapshotEqualsCheck) and step.check.snapshot not in captures:
+                raise ValueError(f"script[{index}] references unknown or later capture {step.check.snapshot!r}")
             if step.is_final_judge and index != len(self.script or []) - 1:
                 raise ValueError(
                     f"script[{index}] is `judge = true`, the final verdict, and the dialogue stops there, so no step "
                     "may follow it; checks that should see the whole dialogue go into `checks`"
                 )
+        for check in self.checks:
+            if isinstance(check, SnapshotEqualsCheck) and check.snapshot not in captures:
+                raise ValueError(f"check references unknown capture {check.snapshot!r}")
+        checks = [*self.checks, *(step.check for step in self.steps if step.check is not None)]
+        names = [check.name for check in checks if check.name is not None]
+        if len(set(names)) != len(names):
+            raise ValueError("check names must be unique within a scenario")
         if self.score_threshold is not None and not self.criteria:
             raise ValueError("score_threshold grades the dialogue against the scenario's criteria; add `criteria`")
         return self
@@ -309,7 +533,10 @@ class ScenarioSpec(_Data):
 
     def uses_simulator(self) -> bool:
         """Whether any step needs the user simulator (``user = true`` or ``proceed``)."""
-        return any(step.user is True or step.proceed is not None for step in self.steps)
+        return any(
+            step.user is True or step.proceed is not None or (step.reply is not None and step.reply.sender == "user")
+            for step in self.steps
+        )
 
     def checkpoint_steps(self) -> list[int]:
         """Script indices of the ``judge = { criteria }`` and ``check`` steps."""
@@ -330,9 +557,11 @@ class ScenarioSpec(_Data):
                 has_checkpoint = True
                 if not step.judge.criteria:
                     problems.append(f"script[{index}] is a judge checkpoint without `criteria`")
-            has_checkpoint = has_checkpoint or step.check is not None
+            has_checkpoint = has_checkpoint or any((step.check, step.wait_job, step.wait_condition))
         if not (self.criteria or self.checks or has_checkpoint):
-            problems.append("there is nothing to grade: add `criteria`, `checks`, or judge/check steps to the script")
+            problems.append(
+                "there is nothing to grade: add `criteria`, `checks`, or judge/check/wait_job/wait_condition steps"
+            )
         return problems
 
     def require_gradable(self) -> None:
@@ -344,16 +573,24 @@ class ScenarioSpec(_Data):
         """A copy without anything only the judge needs: criteria, checks, context, judge model.
 
         Checkpoint steps stay, with their criteria removed, so the dialogue still records
-        where they sit. ``check`` steps stay whole: they name tools and texts, not criteria.
+        where they sit. ``check`` steps retain their positions. Expected values and registered check
+        arguments stay with the verifier. A `wait_condition` retains its expected value
+        because it determines when the dialogue can proceed.
         """
         script = None
         if self.script is not None:
-            script = [
-                step.model_copy(update={"judge": JudgeCheckpointSpec()})
-                if isinstance(step.judge, JudgeCheckpointSpec)
-                else step
-                for step in self.script
-            ]
+            script = []
+            for step in self.script:
+                if isinstance(step.judge, JudgeCheckpointSpec):
+                    step = step.model_copy(update={"judge": JudgeCheckpointSpec()})
+                elif isinstance(step.check, SnapshotEqualsCheck):
+                    hidden_check = step.check.model_copy(update={"expected": None, "name": None})
+                    step = step.model_copy(update={"check": hidden_check})
+                elif isinstance(step.check, RegisteredCheck):
+                    step = step.model_copy(update={"check": RegisteredCheck(type="registered", check="verifier-only")})
+                elif step.check is not None and step.check.name is not None:
+                    step = step.model_copy(update={"check": step.check.model_copy(update={"name": None})})
+                script.append(step)
         return self.model_copy(
             update={
                 "criteria": [],

@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from typing import Literal
+
     from simulhausen.types import Role, ScenarioState
 
 __all__ = [
@@ -33,6 +35,8 @@ __all__ = [
     "judge",
     "message",
     "proceed",
+    "reply",
+    "send",
     "succeed",
     "user",
 ]
@@ -61,6 +65,17 @@ class MessageStep:
 
     role: Role
     content: str
+
+
+@dataclass(frozen=True)
+class AddressedStep:
+    """Deliver fixed content or ask the named sender for its next reply."""
+
+    sender: str
+    recipient: str
+    channel: str
+    content: str | None = None
+    kind: Literal["message", "event"] = "message"
 
 
 @dataclass(frozen=True)
@@ -105,6 +120,7 @@ type ScriptStep = (
     UserStep
     | AgentStep
     | MessageStep
+    | AddressedStep
     | JudgeStep
     | ProceedStep
     | SucceedStep
@@ -126,6 +142,18 @@ def agent(content: str | None = None) -> AgentStep:
 def message(role: Role, content: str) -> MessageStep:
     """Append a message to the transcript as is (useful to seed prior context)."""
     return MessageStep(role=role, content=content)
+
+
+def send(
+    sender: str, recipient: str, content: str, *, channel: str = "chat", kind: Literal["message", "event"] = "message"
+) -> AddressedStep:
+    """Send fixed content from one participant to another, or deliver an event."""
+    return AddressedStep(sender, recipient, channel, content, kind)
+
+
+def reply(sender: str, recipient: str, *, channel: str = "chat") -> AddressedStep:
+    """Ask the named participant for a reply on this channel."""
+    return AddressedStep(sender, recipient, channel)
 
 
 def judge(criteria: list[str] | None = None, *, additional_context: str | None = None) -> JudgeStep:

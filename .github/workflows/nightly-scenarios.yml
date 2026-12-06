@@ -1,0 +1,32 @@
+name: Nightly scenario trials
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scenario-trials:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.2.0
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Run independent attempts of the refund and delivery scenarios
+        env:
+          PYTHONPATH: examples
+        run: >-
+          uv run pytest examples/refund-once.toml examples/delayed-delivery.toml
+          --sim-trials=5 --sim-gate=examples/refund-gate.toml
+          --sim-artifacts=nightly-scenarios/attempts --sim-report=nightly-scenarios/report.json
+          --sim-report-comment=nightly-scenarios/comment.md
+      - name: Show the gate in the job summary
+        if: always() && hashFiles('nightly-scenarios/comment.md') != ''
+        run: cat nightly-scenarios/comment.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: nightly-scenarios
+          path: nightly-scenarios

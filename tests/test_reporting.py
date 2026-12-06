@@ -7,6 +7,7 @@ from agno.models.message import MessageReferences
 from agno.models.response import ToolExecution
 
 import simulhausen as sim
+from simulhausen.policy import GatePolicy, evaluate
 from simulhausen.reporting import (
     FAILURE_REASON_LIMIT,
     REPORT_MARKER,
@@ -20,6 +21,7 @@ from simulhausen.reporting import (
     serialize_records,
     status_emoji,
     summarize,
+    to_comment,
     to_json,
     to_markdown,
 )
@@ -657,3 +659,32 @@ def test_json_carries_usage_trials_and_reliability_through_the_round_trip() -> N
     assert [(r.result.trial, r.result.trials, r.result.usage) for r in restored] == [
         (r.result.trial, r.result.trials, r.result.usage) for r in records
     ]
+
+
+@pytest.mark.parametrize("with_gate", [False, True])
+def test_comment_has_bounded_cases_and_excludes_private_evidence(
+    monkeypatch: pytest.MonkeyPatch, with_gate: bool
+) -> None:
+    monkeypatch.setenv("CI_JOB_URL", "https://ci.example/job/123")
+    secret = "PRIVATE_PAYLOAD"
+    result = _result(success=False, reasoning=secret, failure_reason=secret, verdicts=[_verdict("failed", secret)])
+    result.messages = [{"role": "user", "content": secret}]
+    result.description = secret
+    result.tool_calls = [secret]
+    result.judge_calls = [replace(_judge_call(), additional_context=secret)]
+    result.artifact_dir = f"/private/{secret}"
+    records = [
+        ScenarioRecord(
+            replace(result, name=f"<case{i}>" + "x" * 800, attempt_id=f"attempt-{i}"), f"t.py::test_a[{secret}{i}]"
+        )
+        for i in range(80)
+    ]
+    text = to_comment(records, gate=evaluate(GatePolicy(), records) if with_gate else None)
+    assert text.startswith(REPORT_MARKER)
+    assert ("## Suite gate: FAIL" if with_gate else "## Simulation results") in text
+    assert "Attempts: 0 PASS, 80 FAIL, 0 WARN." in text
+    assert "75 additional cases" in text
+    assert "CI job: https://ci.example/job/123" in text
+    assert "attempt-0" in text and "&lt;case0&gt;" in text
+    assert secret not in text and "<case0>" not in text
+    assert text.count("(attempt ") == 5 and len(text) < 1800

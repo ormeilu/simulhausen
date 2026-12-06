@@ -1,0 +1,5 @@
+services:
+  db:
+    profiles: [bundled-database]
+  admin:
+    depends_on: !reset {}

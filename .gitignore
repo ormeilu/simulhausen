@@ -27,3 +27,11 @@ reports/
 /tasks/
 /tasks-verifier/
 /jobs/
+
+# Per-developer Impeccable state
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.impeccable/hook.pending.json
+.impeccable/history/
+.impeccable/critique/
+.impeccable/live/

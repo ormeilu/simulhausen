@@ -58,7 +58,7 @@ def test_every_kind_of_change() -> None:
     assert diff.base_pass_rate == pytest.approx(4 / 6)
     assert diff.head_pass_rate == pytest.approx(3 / 6)
     assert diff.summary() == (
-        "pass rate 67% -> 50%; 1 regressed, 1 improved, 1 new, 1 removed, 1 unverified, 1 verified, 2 unchanged"
+        "pass rate 67% -> 50%; 1 newly failing, 1 fixed, 1 new, 1 removed, 1 unverified, 1 verified, 2 unchanged"
     )
     changes = {delta.name: delta.change for delta in diff.deltas}
     assert changes["breaks"] == "PASS → FAIL"
@@ -88,29 +88,30 @@ def test_markdown_lists_regressions_with_what_failed() -> None:
     text = diff_reports(base, head).to_markdown()
 
     assert text.startswith(DIFF_MARKER)
-    assert "🔴 1 regressed · 0 improved · pass rate 100% → 50%" in text
-    assert "### ❌ Regressed (1)" in text
+    assert "pass rate 100% -> 50%; 1 newly failing" in text
+    assert "### Newly failing (1)" in text
     assert "- **breaks**: PASS → FAIL" in text
     assert "  - failed criterion: asks for the order" in text
     assert "is polite" not in text
     assert "  - assertion in script: a \\| b second line" in text
-    assert "### 🆕 New (2)" in text
-    assert "### 🗑️ Removed (1)" in text
+    assert "### New (2)" in text
+    assert "### Removed (1)" in text
+    assert "Unknown provenance: scenario, criteria, judge, inputs" in text
     assert "| Pass rate | 100% | 50% | -50 pt |" in text
     assert "| Time | 1.0s | 3.5s | +2.5s |" in text
     assert "| Agent tokens | 100 | 250 | +150 |" in text
     assert "0 scenario(s) unchanged." in text
 
 
-def test_a_clean_diff_is_green_and_has_no_token_row_without_usage() -> None:
+def test_a_clean_diff_has_no_token_row_without_usage() -> None:
     report = _report(_scenario("a"), _scenario("b", "warn"))
 
     diff = diff_reports(report, report)
     text = diff.to_markdown()
 
     assert not diff.has_regressions
-    assert "🟢 0 regressed" in text
-    assert "### ⚠️ Not verified in this run (1)" in text
+    assert "1 unverified, 1 unchanged" in text
+    assert "### Unverified (1)" in text
     assert "Agent tokens" not in text
     assert "1 scenario(s) unchanged." in text
 
@@ -221,8 +222,8 @@ def test_cli_writes_the_comparison_and_reports_regressions(tmp_path: Path, capsy
 
     assert code == EXIT_OK
     out = capsys.readouterr().out
-    assert "pass rate 100% -> 50%; 1 regressed, 1 unchanged" in out
-    assert "regressed: a: PASS → FAIL" in out
+    assert "pass rate 100% -> 50%; 1 newly failing, 1 unchanged" in out
+    assert "Newly failing: a: PASS → FAIL. Unknown provenance: scenario, criteria, judge, inputs." in out
     assert md.read_text(encoding="utf-8").startswith(DIFF_MARKER)
     assert json.loads(data.read_text(encoding="utf-8"))["counts"]["regressed"] == 1
 
@@ -237,3 +238,175 @@ def test_cli_reports_a_bad_file_as_a_usage_error(tmp_path: Path, capsys: pytest.
     assert "cannot read the report" in capsys.readouterr().err
     assert main(["report", "diff", str(base), str(base), "--tolerance", "2"]) == EXIT_USAGE
     assert "tolerance must be" in capsys.readouterr().err
+
+
+_PROVENANCE = dict.fromkeys(
+    ("scenario", "criteria", "criteria_providers", "criteria_versions", "judge", "input_config", "inputs"), "original"
+)
+
+
+@pytest.mark.parametrize(
+    ("component", "dimension"),
+    [
+        ("scenario", "scenario"),
+        ("criteria", "criteria"),
+        ("criteria_providers", "criteria"),
+        ("criteria_versions", "criteria"),
+        ("judge", "judge"),
+        ("input_config", "inputs"),
+        ("inputs", "inputs"),
+    ],
+)
+def test_changed_basis_is_visible_but_does_not_trigger_exit_3(
+    component: str, dimension: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _write(tmp_path / "base.json", _report(_scenario("a", provenance=_PROVENANCE)))
+    head = _write(tmp_path / "head.json", _report(_scenario("a", "fail", provenance=_PROVENANCE | {component: "new"})))
+    diff = diff_reports(load_report(base), load_report(head))
+    assert diff.to_dict()["counts"]["regressed"] == 1
+    assert diff.deltas[0].basis == dict.fromkeys(("scenario", "criteria", "judge", "inputs"), "same") | {
+        dimension: "changed"
+    }
+    assert not diff.has_regressions
+    assert main(["report", "diff", str(base), str(head), "--fail-on-regression"]) == EXIT_OK
+    assert f"Newly failing: a: PASS → FAIL. Changed: {dimension}." in capsys.readouterr().out
+
+
+def test_trial_input_mix_changes_basis_but_repeating_the_same_mix_preserves_it() -> None:
+    def report(inputs: str, status: str) -> dict[str, Any]:
+        return _report(*[_scenario("a", status, provenance=_PROVENANCE | {"inputs": value}) for value in inputs])
+
+    base = report("xxy", "pass")
+    repeated = diff_reports(base, report("xxxxyy", "fail"))
+    changed = diff_reports(base, report("xyy", "fail"))
+
+    assert repeated.deltas[0].basis["inputs"] == "same"
+    assert repeated.has_regressions
+    assert changed.deltas[0].basis["inputs"] == "changed"
+    assert not changed.has_regressions
+
+
+def _published(release: str, *, missing: bool = False) -> dict[str, Any]:
+    reports = []
+    cases = []
+    decisions = []
+    for source, status in (
+        ("git", "pass" if release == "older" else "fail"),
+        ("admin", "fail" if release == "older" else "pass"),
+        ("missing", "unverified" if missing else "pass"),
+    ):
+        nodeid = f"suite-{release}::refund[{source}]"
+        cases.append(
+            {
+                "scenario": source,
+                "scenario_id": "refund",
+                "test_id": nodeid,
+                "name": f"case from {release}",
+                "scenario_sha256": release if source == "git" else "unchanged declaration",
+            }
+        )
+        decisions.append({"test_id": nodeid, "name": f"case from {release}", "status": status, "critical": True})
+        if status != "unverified":
+            reports.append(_scenario(f"case from {release}", status, test_id=nodeid, attempt_id=f"attempt-{source}"))
+    return {
+        "scenarios": reports,
+        "published_suite": {"cases": cases, "release": release},
+        "gate": {"status": "fail", "cases": decisions},
+    }
+
+
+def test_published_releases_match_source_across_new_test_ids_and_names(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    older, newer = _published("older"), _published("newer", missing=True)
+    diff = diff_reports(older, newer)
+
+    assert [(case.source_id, case.outcome) for case in diff.deltas] == [
+        ("git", "Newly failing"),
+        ("admin", "Fixed"),
+        ("missing", "Gate decision changed"),
+    ]
+    assert [case.basis["scenario"] for case in diff.deltas] == ["changed", "same", "same"]
+    assert diff.of_kind("new", "removed") == []
+    assert diff.of_kind("unverified")[0].source_id == "missing"
+    assert not diff.has_regressions
+    comment = diff.to_comment()
+    assert "Suite gate: FAIL → FAIL" in comment
+    assert "Critical case unverified" in comment
+    assert "Newly failing: <code>refund</code> / <code>git</code>" in comment
+    assert "Fixed: <code>refund</code> / <code>admin</code>" in comment
+    assert "attempt-git" in comment
+    assert "suite-newer" not in comment
+    assert "**case from newer (git)**" in diff.to_markdown()
+    base = _write(tmp_path / "base.json", older)
+    head = _write(tmp_path / "head.json", newer)
+    assert main(["report", "diff", str(base), str(head)]) == EXIT_OK
+    assert "Newly failing: case from newer (git)" in capsys.readouterr().out
+
+
+def test_gate_outcome_can_change_without_a_decline_in_trial_pass_rate() -> None:
+    base = _report(_scenario("a", "fail"), _scenario("a"))
+    head = _report(_scenario("a", "fail"), _scenario("a"))
+    base["gate"] = {"status": "pass", "cases": [{"test_id": "t.py::test", "name": "a", "status": "pass"}]}
+    head["gate"] = {"status": "fail", "cases": [{"test_id": "t.py::test", "name": "a", "status": "fail"}]}
+
+    diff = diff_reports(base, head)
+
+    assert diff.deltas[0].kind == "unchanged"
+    assert diff.deltas[0].outcome == "Newly failing"
+    assert "1/2 passed → 1/2 passed (gate PASS → FAIL)" in diff.to_comment()
+    assert not diff.has_regressions
+
+
+def test_note_points_to_the_attempt_that_lost_verification() -> None:
+    base = _report(_scenario("a"))
+    head = _report(_scenario("a", attempt_id="passed"), _scenario("a", "warn", attempt_id="unverified"))
+    base["gate"] = {"status": "pass", "cases": [{"test_id": "t.py::test", "name": "a", "status": "pass"}]}
+    head["gate"] = {"status": "fail", "cases": [{"test_id": "t.py::test", "name": "a", "status": "unverified"}]}
+
+    note = diff_reports(base, head).to_comment()
+
+    assert "gate PASS → UNVERIFIED" in note
+    assert "attempt <code>unverified</code>" in note
+
+
+def test_cli_note_is_bounded_and_excludes_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CI_JOB_URL", "https://gitlab.example/jobs/42")
+    base = _write(tmp_path / "base.json", _report(*[_scenario(f"<case {i}>") for i in range(7)]))
+    head = _write(
+        tmp_path / "head.json",
+        _report(
+            *[
+                _scenario(
+                    f"<case {i}>",
+                    "fail",
+                    failure_reason="ERRORDATA",
+                    messages=[{"role": "user", "content": "MESSAGEDATA"}],
+                    verdicts=[{"criterion": "RUBRICDATA", "status": "failed"}],
+                    judge_calls=[{"additional_context": "CONTEXTDATA"}],
+                    artifact_dir="PATHDATA",
+                    attempt_id=f"attempt-{i}",
+                )
+                for i in range(7)
+            ]
+        ),
+    )
+    for path in (base, head):
+        data = load_report(path)
+        for scenario in data["scenarios"]:
+            scenario["test_id"] += "[PARAMDATA]"
+        _write(path, data)
+    md, comment = tmp_path / "full.md", tmp_path / "comment.md"
+
+    assert main(["report", "diff", str(base), str(head), "--md", str(md), "--comment", str(comment)]) == EXIT_OK
+
+    text = comment.read_text()
+    assert text.startswith(DIFF_MARKER)
+    assert "7 newly failing" in text
+    assert text.count("\n- Newly failing") == 5
+    assert "2 additional cases" in text
+    assert "<code>&lt;case 0&gt;</code>" in text
+    assert "CI job: https://gitlab.example/jobs/42" in text
+    assert "attempt-0" in text
+    assert "DATA" not in text
+    assert "ERRORDATA" in md.read_text()

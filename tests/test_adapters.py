@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from agno.agent import Agent
 from agno.models.response import ToolExecution
+from agno.run.agent import RunOutput
 from agno.run.base import RunStatus
 from pytest_mock import MockerFixture
 
@@ -226,6 +227,23 @@ async def test_member_tools_without_leader_tools() -> None:
     response.member_responses = [SimpleNamespace(tools=[lookup])]
 
     assert (await _turn(_adapter(FakeTarget(response)))).tools == [lookup]
+
+
+async def test_workflow_and_nested_member_runs_expose_their_tool_evidence() -> None:
+    lookup = ToolExecution(tool_name="lookup")
+    response = _ok()
+    nested = SimpleNamespace(member_responses=[SimpleNamespace(tools=[lookup])])
+    response.step_executor_runs = [SimpleNamespace(member_responses=[nested])]
+    assert (await _turn(_adapter(FakeTarget(response)))).tools == [lookup]
+
+
+async def test_native_agno_turn_reports_execution_coverage_only_when_no_retry_was_needed() -> None:
+    output = RunOutput(content="ok", status=RunStatus.completed)
+    complete = await _turn(_adapter(FakeTarget(output)))
+    assert complete.capabilities == sim.AdapterCapabilities(tool_requests="partial", tool_executions="complete")
+    retried = _adapter(FakeTarget(_html_504(), output))
+    assert (await _turn(retried)).capabilities is None
+    assert retried.capabilities.tool_executions == "partial"
 
 
 async def test_no_tools_anywhere_gives_none() -> None:

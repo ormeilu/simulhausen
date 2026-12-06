@@ -1,0 +1,58 @@
+id = "delayed-delivery"
+name = "Dispatch a delayed shipment"
+description = "The desk requests a dispatch. The warehouse confirms it after the timer fires."
+target = { type = "python", factory = "delayed_delivery:desk", world_factory = "delayed_delivery:world" }
+checks = [
+  { type = "snapshot_equals", name = "dispatch-queued", snapshot = "queued", expected = ["dispatch"] },
+  { type = "snapshot_equals", name = "timer-fired", snapshot = "advance", expected = { timers_crossed = ["dispatch"], jobs_executed = ["dispatch"] } },
+  { type = "snapshot_equals", name = "dispatch-completed", snapshot = "delivery", expected = { dispatched = true } },
+  { type = "reply_contains", name = "warehouse-confirmed", text = "warehouse has dispatched" },
+]
+
+[world]
+seed = 42
+generate = { order = { name = "order", params = { prefix = "SHIP" } } }
+
+[participants.customer]
+type = "simulated_user"
+goal = "Ask for the delayed shipment to be dispatched."
+facts = { standard_delivery = "two days" }
+channels = ["chat"]
+
+[participants.warehouse]
+type = "target"
+registration = "warehouse"
+channels = ["chat"]
+
+[[script]]
+capture = { name = "initial", reader = "initial_order" }
+
+[[script]]
+send = { sender = "customer", recipient = "agent", content = "Please dispatch my order." }
+
+[[script]]
+reply = { sender = "agent", recipient = "customer" }
+
+[[script]]
+start_job = { name = "shipment", job = "dispatch_order", params = { delay_seconds = 120 } }
+
+[[script]]
+capture = { name = "queued", reader = "pending_jobs" }
+
+[[script]]
+advance = { seconds = 120, snapshot = "advance" }
+
+[[script]]
+wait_job = { name = "shipment", timeout = 0.25 }
+
+[[script]]
+collect_job = { name = "shipment", snapshot = "delivery" }
+
+[[script]]
+send = { sender = "world", recipient = "warehouse", kind = "event", content = "The dispatch timer has fired." }
+
+[[script]]
+send = { sender = "agent", recipient = "warehouse", content = "Please confirm the dispatch." }
+
+[[script]]
+reply = { sender = "warehouse", recipient = "agent" }

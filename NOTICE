@@ -48,6 +48,12 @@ The project-local Impeccable design skill (.agents/skills/impeccable) is
 distributed by the Impeccable project (https://github.com/pbakaus/impeccable).
 Its upstream license is included in .impeccable/LICENSE.
 
+The project-local rust-best-practices skill comes from Apollo Graph, Inc.
+(https://github.com/apollographql/skills). Its MIT license accompanies the skill.
+The react-best-practices and composition-patterns skills come from Vercel
+Engineering (https://github.com/vercel-labs/agent-skills). Both declare the MIT
+license. See docs/development/LICENSE-vercel-skills.txt.
+
 The theme selector and project navigation follow the behavior of Rolter’s
 Segmented and NavSidebar controls (rolter-ai/rolter, ui/src/components/ui/).
 Rolter is distributed under the Apache License, Version 2.0.

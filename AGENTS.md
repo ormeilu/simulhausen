@@ -5,6 +5,11 @@ grades the dialogue per criterion. API modelled on LangWatch Scenario; user-faci
 
 ## Working here
 
+- For scenario-platform work, use the [completion plan](docs/development/scenario-platform-plan.md)
+  and the [project skill inventory](docs/development/agent-skills.md). Rust changes in
+  `admin-rust/` use `deslop-please` before and after the edit. React changes use the
+  project copies of Impeccable and the relevant Vercel guidelines.
+
 - Gate before every commit: `just ci` (ruff, ruff format check, ty, pytest with coverage). `just precommit` runs
   the prek hooks.
 - English everywhere: code, docstrings, prompts, reports, docs.

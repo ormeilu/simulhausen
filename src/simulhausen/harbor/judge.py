@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from simulhausen import __version__
 from simulhausen._report_locale import ReportMessages
+from simulhausen._snapshot_report import failure_summary, snapshot_details, snapshot_title
 from simulhausen.agents import JudgeAgent
 from simulhausen.events import _attempt, _set_verdict, _span
 from simulhausen.exceptions import SimulationHarnessError
@@ -34,12 +35,13 @@ from simulhausen.harbor.registered_checks import evaluate_registered
 from simulhausen.harbor.spec import JudgeCheckpointSpec, RegisteredCheck, SnapshotEqualsCheck
 from simulhausen.harbor.transcript import FILTERED_TRANSCRIPT_FORMAT, _transcript_markdown, write_json, write_text
 from simulhausen.reporting import ScenarioRecord, collector, serialize_records
-from simulhausen.types import CriterionVerdict, ScenarioResult, ScenarioStatus
+from simulhausen.types import CriterionVerdict, ScenarioResult, ScenarioStatus, _SnapshotCheck, _SnapshotReport
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from simulhausen.evidence_export import _Redactor
     from simulhausen.harbor.registered_checks import RegisteredCheckProvider
     from simulhausen.harbor.spec import CheckSpec, ScenarioSpec
     from simulhausen.harbor.transcript import Transcript
@@ -210,12 +212,13 @@ def _judgement_markdown(
     *,
     redact: Callable[[str], str] = str,
     redact_reasoning: Callable[[str], str] = str,
+    redactor: _Redactor | None = None,
 ) -> str:
     lines = ["## " + msg("Outcome: {status}", status=result.status.value.upper()), ""]
     if result.success:
         if result.reasoning:
             lines += [redact_reasoning(result.reasoning), ""]
-    elif reason := result.failure_summary():
+    elif reason := failure_summary(result):
         lines += [redact(reason), ""]
     if criteria:
         lines.append("### " + msg("Criteria"))
@@ -234,8 +237,14 @@ def _judgement_markdown(
         lines += ["### " + msg("Judge score"), "", f"{mark} {summary}: {reason}", ""]
     if checks:
         lines.append("### " + msg("Checks"))
+        snapshots = {check.number: check for check in result._snapshot_report.checks} if result._snapshot_report else {}
         for check in checks:
             where = " " + msg("(script[{step}])", step=check.step) if check.step is not None else ""
+            if (snapshot := snapshots.get(check.number)) is not None:
+                title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
+                lines.append(f"- {_MARK[check.status]} {check.number}. {title}{where}")
+                lines.extend(snapshot_details(snapshot, check.passed is True, msg, markdown=True, redactor=redactor))
+                continue
             reasoning = f": {redact_reasoning(check.reasoning)}" if check.reasoning else ""
             lines.append(f"- {_MARK[check.status]} {check.number}. {redact(check.label)}{where}{reasoning}")
     return "\n".join(lines).rstrip() + "\n"
@@ -317,10 +326,11 @@ def _judged_state(
 
 def _checks(
     spec: ScenarioSpec, transcript: Transcript, state: ScenarioState, prefixes: dict[int, ScenarioState]
-) -> list[CheckOutcome]:
+) -> tuple[list[CheckOutcome], list[_SnapshotCheck]]:
     injected = frozenset(transcript.injected)
     snapshots = {snapshot.name: snapshot for snapshot in transcript.snapshots}
     message_counts = {checkpoint.step: checkpoint.message_count for checkpoint in transcript.checkpoints}
+    snapshot_checks: list[_SnapshotCheck] = []
 
     def evaluate(number: int, check: CheckSpec, observed: ScenarioState, step: int | None = None) -> CheckOutcome:
         with _span("check", check.type, check=number, **({"step": step} if step is not None else {})):
@@ -343,9 +353,20 @@ def _checks(
                 passed, provider, reasoning = result.passed, result.provider, result.reasoning
             elif isinstance(check, SnapshotEqualsCheck):
                 snapshot = check.snapshot
-                actual = json.dumps(snapshots[check.snapshot].value, sort_keys=True)
+                value = snapshots[snapshot].value
+                actual = json.dumps(value, sort_keys=True)
                 passed = actual == json.dumps(check.expected, sort_keys=True)
                 label += f" (observed {actual})"
+                snapshot_checks.append(
+                    _SnapshotCheck(
+                        number=number,
+                        name=check.name,
+                        snapshot=snapshot,
+                        step=step,
+                        expected=check.expected,
+                        observed=value,
+                    )
+                )
             else:
                 passed = check.evaluate(observed, injected)
                 if passed is None:
@@ -359,7 +380,7 @@ def _checks(
     for index, step in enumerate(spec.steps):
         if (check := step.check) is not None:
             outcomes.append(evaluate(len(outcomes) + 1, check, prefixes[index], index))
-    return outcomes
+    return outcomes, snapshot_checks
 
 
 class _Grading:
@@ -416,6 +437,7 @@ def _conclude(
     *,
     grading: _Grading | None = None,
     checks: list[CheckOutcome] | None = None,
+    snapshot_checks: list[_SnapshotCheck] | None = None,
     failure: str | None = None,
     harness: str | None = None,
 ) -> Judgement:
@@ -442,6 +464,20 @@ def _conclude(
     if harness:
         reasons.append(harness)
     failure_reason = "; ".join(reasons) or None
+    snapshot_report = None
+    if snapshot_checks:
+        numbers = {check.number for check in snapshot_checks}
+        other_failures = [failure] if failure else []
+        other_failures += [
+            f"check failed: {check.label}" for check in checks if check.passed is False and check.number not in numbers
+        ]
+        if harness:
+            other_failures.append(harness)
+        snapshot_report = _SnapshotReport(
+            checks=snapshot_checks,
+            criterion_count=len(grading.criteria),
+            failure_reason="; ".join(other_failures) or None,
+        )
     judge_time = time.perf_counter() - started
     played = transcript.total_time if transcript else 0.0
     result = ScenarioResult(
@@ -459,6 +495,7 @@ def _conclude(
         harness_error=harness is not None and not certain_failure,
         total_time=played + judge_time,
         agent_time=transcript.agent_time if transcript else 0.0,
+        _snapshot_report=snapshot_report,
     )
     _set_verdict(result.status)
     collector.add(result)
@@ -536,7 +573,7 @@ async def _grade_transcript(
     prefixes = {
         c.step: _judged_state(spec, transcript, c.message_count, before_step=c.step) for c in transcript.checkpoints
     }
-    checks = _checks(spec, transcript, state, prefixes)
+    checks, snapshot_checks = _checks(spec, transcript, state, prefixes)
     checks.extend(replace(wait, number=number) for number, wait in enumerate(waits, len(checks) + 1))
     grading = _Grading()
     harness: str | None = None
@@ -550,7 +587,16 @@ async def _grade_transcript(
             # Whatever breaks the judge leaves the scenario unverified: still a result, never a crash.
             logger.exception("[%s] the judge failed", spec.id)
             harness = f"harness failure: {exc!r}"
-    return _conclude(spec, transcript, state, started, grading=grading, checks=checks, harness=harness)
+    return _conclude(
+        spec,
+        transcript,
+        state,
+        started,
+        grading=grading,
+        checks=checks,
+        snapshot_checks=snapshot_checks,
+        harness=harness,
+    )
 
 
 def unreadable_transcript(spec: ScenarioSpec, reason: str) -> Judgement:

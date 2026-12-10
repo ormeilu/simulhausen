@@ -231,6 +231,7 @@ def test_options_are_listed_in_help(pytester: pytest.Pytester) -> None:
         [
             "*scenario simulations (simulhausen):*",
             "*--sim-benchmark*",
+            "*--sim-report-comment-max-bytes=BYTES*",
             "*--sim-locale={en,ru}*",
             "*--sim-report=PATH*",
             "*--sim-report-evidence*",
@@ -478,6 +479,16 @@ def test_sim_trials_below_one_is_a_usage_error(pytester: pytest.Pytester) -> Non
         pytester.parseconfigure("--sim-trials", "0")
 
 
+@pytest.mark.parametrize(("locale", "value", "error"), [("en", "255", "at least 256"), ("ru", "x", "не меньше 256")])
+def test_invalid_comment_budget_is_a_localized_usage_error(
+    pytester: pytest.Pytester, locale: str, value: str, error: str
+) -> None:
+    pytester.makeini(INI)
+
+    with pytest.raises(pytest.UsageError, match=error):
+        pytester.parseconfigure("--sim-locale", locale, "--sim-report-comment-max-bytes", value)
+
+
 def _policy_suite(project: pytest.Pytester) -> None:
     project.makepyfile(
         test_scenarios=SCENARIOS.replace("scenario():", "scenario(sim_gate):")
@@ -527,6 +538,7 @@ def test_pytest_locale_reaches_reports_and_baseline_comment(
         "--sim-report=r.json",
         "--sim-report-md=r.md",
         "--sim-report-comment=comment.md",
+        "--sim-report-comment-max-bytes=1100",
         f"--sim-report-baseline={baseline}",
     ]
     if parallel:
@@ -547,7 +559,9 @@ def test_pytest_locale_reaches_reports_and_baseline_comment(
     markdown = (project.path / "r.md").read_text(encoding="utf-8")
     assert "Обзор сценариев" in markdown
     assert "Доля успешных обычных сценариев ниже warn_below" in markdown
-    comment = (project.path / "comment.md").read_text(encoding="utf-8")
+    comment_data = (project.path / "comment.md").read_bytes()
+    assert len(comment_data) <= 1100
+    comment = comment_data.decode("utf-8")
     assert "### Сравнение с базовым запуском" in comment  # noqa: RUF001
     assert "Новые" in comment
     assert "pong" not in comment

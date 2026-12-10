@@ -18,8 +18,9 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal
 
+from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
 from simulhausen._report_locale import ReportMessages
-from simulhausen.reporting import _ci_job_url, _comment_attempt, _comment_id
+from simulhausen.reporting import _comment_attempt, _comment_id, _comment_job, _comment_text
 from simulhausen.types import Usage
 
 if TYPE_CHECKING:
@@ -432,16 +433,24 @@ class ReportDiff:
         incomplete = sum("unknown" in delta.basis.values() for delta in self.deltas)
         return msg("Unknown provenance for {count} matched case(s).", count=incomplete) if incomplete else None
 
-    def _comment_lines(
-        self, msg: ReportMessages, *, anonymous: bool = False, artifact_dirs: frozenset[str] = frozenset()
-    ) -> list[str]:
-        lines = ["### " + msg("Compared with baseline"), "", self._summary(msg)]
-        if summary := self._basis_summary(msg):
-            lines.append(summary)
+    def _comment_summary(self, budget: CommentBudget, msg: ReportMessages) -> str:
+        heading = "### " + msg("Compared with baseline")
+        short = msg(
+            "Pass rate: {base} → {head}", base=_percent(self.base_pass_rate), head=_percent(self.head_pass_rate)
+        )
+        return budget.take(f"\n{heading}\n\n{self._summary(msg)}\n", f"\n{heading}\n\n{short}\n")
+
+    def _comment_details(
+        self,
+        budget: CommentBudget,
+        msg: ReportMessages,
+        *,
+        anonymous: bool = False,
+        artifact_dirs: frozenset[str] = frozenset(),
+    ) -> str:
         deltas = [delta for outcome in _OUTCOMES[:-1] for delta in self.deltas if delta.outcome == outcome]
-        if deltas:
-            lines.append("")
-        for index, delta in enumerate(deltas[:5], 1):
+        rows = []
+        for index, delta in enumerate(deltas[:MAX_COMMENT_CASES], 1):
             if anonymous:
                 identifier = msg("Case {index}", index=index)
             elif delta.scenario_id:
@@ -457,20 +466,29 @@ class ReportDiff:
             )
             basis = delta._basis_note(msg)
             note = f". {basis}." if basis else ""
-            lines.append(f"- {msg.text(delta.outcome)}: {identifier} · {delta._result_label(msg)}{attempt}{note}")
-        if len(deltas) > 5:
-            lines.append("- " + msg("{count} additional cases in the full comparison", count=len(deltas) - 5))
-        return lines
+            case = f"- {msg.text(delta.outcome)}: {identifier} · {delta._result_label(msg)}"
+            rows.append(tuple(f"{case}{reference}{note}" for reference in attempt))
+        details = budget.take_cases(
+            rows,
+            total=len(deltas),
+            omitted=lambda count: msg("{count} additional cases in the full comparison", count=count),
+        )
+        summary = self._basis_summary(msg)
+        provenance = budget.take(summary + "\n") if summary else ""
+        return provenance + details
 
-    def to_comment(self, *, locale: str = "en") -> str:
-        """Bounded comparison note with case identifiers, outcomes and a CI job link."""
+    def to_comment(self, *, locale: str = "en", max_bytes: int | None = None) -> str:
+        """UTF-8 bounded comparison with case identifiers, outcomes and a CI job link."""
         msg = ReportMessages(locale)
+        budget = CommentBudget(max_bytes, locale=locale)
         gate_lines = self._gate_lines(msg)
-        lines = [DIFF_MARKER, *gate_lines, ""]
-        lines.extend(self._comment_lines(msg))
-        if url := _ci_job_url():
-            lines += ["", msg("CI job: {url}", url=url)]
-        return "\n".join(lines) + "\n"
+        marker = budget.take(DIFF_MARKER + "\n")
+        gate = budget.take(gate_lines[0] + "\n") if gate_lines else ""
+        summary = self._comment_summary(budget, msg)
+        job = _comment_job(budget, msg)
+        reasons = "".join(budget.take(_comment_text(reason) + "\n") for reason in gate_lines[1:])
+        details = self._comment_details(budget, msg) if summary else ""
+        return marker + gate + reasons + summary + details + job
 
     def to_dict(self) -> dict[str, Any]:
         """Plain JSON-ready data."""

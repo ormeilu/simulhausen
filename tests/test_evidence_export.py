@@ -35,6 +35,12 @@ def test_downloaded_pytest_exports_and_regrade(
 ) -> None:
     monkeypatch.setenv("CI_JOB_URL", "https://gitlab.example/jobs/42")
     monkeypatch.setenv("CI_PROJECT_DIR", str(project.path))
+    scenario = project.path / "scenario.toml"
+    scenario.write_text(
+        scenario.read_text().replace(
+            'public = "different entry"', 'public = "different entry", id = "synthetic-only-in-expected"'
+        )
+    )
     completed = project.runpytest_subprocess(
         *FLAGS, "--sim-trials=2", "--sim-report-evidence", f"--sim-locale={locale}"
     )
@@ -48,6 +54,9 @@ def test_downloaded_pytest_exports_and_regrade(
 
     report = json.loads((downloaded / "report.json").read_text())
     assert len({attempt["attempt_id"] for attempt in report["scenarios"]}) == 2
+    details = (downloaded / "report.md").read_text()
+    omission = "Some snapshot evidence was omitted." if locale == "en" else "Часть данных снимков скрыта."
+    assert omission in details and "Ledger matches the expected entry" in details
     for attempt in report["scenarios"]:
         assert attempt["status"] == "fail"
         assert attempt["turns"] == 1
@@ -94,6 +103,7 @@ def test_downloaded_pytest_exports_and_regrade(
         markdown = (folder / "transcript.md").read_text(encoding="utf-8")
         assert f"## {outcome}: FAIL" in markdown
         assert "Look up the billing ledger." in markdown
+        assert omission in markdown and "Ledger matches the expected entry" in markdown
 
     for name in seen:
         raw = (downloaded / name).read_bytes()
@@ -186,6 +196,10 @@ def test_cross_worker_bundle_uses_whole_session_observations(project: pytest.Pyt
     original = (project.path / "scenario.toml").read_text()
     echo = original.replace("billing-history", "echo-only").replace(
         'factory = "evidence_target:target"', 'factory = "evidence_target:target", echo_only = true'
+    )
+    echo = echo.replace("Look up the billing ledger.", "The reference is synthetic-only-in-expected.")
+    original = original.replace(
+        'public = "different entry"', 'public = "different entry", id = "synthetic-only-in-expected"'
     )
     (project.path / "scenario.toml").write_text(original + "\n" + echo)
     run = project.runpytest_subprocess(*FLAGS, "-n", "2", "-vv")

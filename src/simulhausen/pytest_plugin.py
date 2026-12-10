@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from simulhausen import ci_suites
+from simulhausen._comment_budget import comment_max_bytes
 from simulhausen._report_locale import REPORT_LOCALES
 from simulhausen.config import configure
 from simulhausen.diff import diff_reports, load_report
@@ -33,6 +34,7 @@ from simulhausen.pytest_files import add_artifact_option, announce_stream
 from simulhausen.pytest_files import pytest_collect_file as collect_scenario_file
 from simulhausen.reporting import (
     ScenarioRecord,
+    _observe_snapshot_reports,
     _render_comment,
     _render_markdown,
     _report_payload,
@@ -83,6 +85,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     add_artifact_option(group)
     ci_suites.add_options(group)
     group.addoption("--sim-report-comment", metavar="PATH", help="write a short evidence-free Markdown CI comment")
+    group.addoption(
+        "--sim-report-comment-max-bytes",
+        metavar="BYTES",
+        help="limit the UTF-8 bytes in the CI comment (default: 900000 on GitLab CI, elsewhere 60000)",
+    )
     group.addoption(
         "--sim-locale",
         choices=REPORT_LOCALES,
@@ -148,6 +155,10 @@ class _BenchmarkFailures:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    try:
+        comment_max_bytes(config.getoption("--sim-report-comment-max-bytes"), locale=config.getoption("--sim-locale"))
+    except ValueError as exc:
+        raise pytest.UsageError(f"--sim-report-comment-max-bytes: {exc}") from exc
     if path := config.getoption("--sim-export-policy"):
         try:
             policy = EvidenceExportPolicy.load(path)
@@ -258,7 +269,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if export is not None and exitstatus in (pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR):
         export.incomplete = True
     if _is_xdist_worker(config):
-        payload = serialize_records(_ordered_records(), evidence=evidence or export is not None)
+        payload = serialize_records(_ordered_records(), evidence=evidence or export is not None, _snapshot_details=True)
         workeroutput = config.workeroutput  # ty: ignore[unresolved-attribute]
         workeroutput[_WORKER_RECORDS_KEY] = payload
         if export is not None:
@@ -295,6 +306,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: GateDecision | None) -> None:
     locale = config.getoption("--sim-locale")
+    max_bytes = comment_max_bytes(config.getoption("--sim-report-comment-max-bytes"), locale=locale)
     evidence = bool(config.getoption("--sim-report-evidence"))
     suite = config.stash.get(ci_suites.SUITE, None)
     published = suite.report() if suite else None
@@ -309,6 +321,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
         try:
             check_destinations(config)
             redactor.observe(_report_payload(records, evidence=True, gate=gate, suite=published))
+            _observe_snapshot_reports(records, redactor)
             renderers = (
                 ("--sim-report-md", lambda: _render_markdown(records, gate=gate, redactor=redactor, locale=locale)),
                 (
@@ -320,6 +333,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
                         anonymous=True,
                         locale=locale,
                         artifact_dirs=frozenset(path for path, _ in export.staged),
+                        max_bytes=max_bytes,
                     ),
                 ),
                 (
@@ -347,13 +361,16 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             lambda records: to_json(records, evidence=evidence, gate=gate, suite=published),
         ),
         ("--sim-report-md", lambda records: to_markdown(records, gate=gate, locale=locale)),
-        ("--sim-report-comment", lambda records: to_comment(records, gate=gate, comparison=comparison, locale=locale)),
+        (
+            "--sim-report-comment",
+            lambda records: to_comment(records, gate=gate, comparison=comparison, locale=locale, max_bytes=max_bytes),
+        ),
     )
     for option, render in legacy_renderers:
         if target := config.getoption(option):
             path = Path(target)
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render(records), encoding="utf-8")
+            path.write_text(render(records), encoding="utf-8", newline="\n")
 
 
 @pytest.hookimpl(optionalhook=True)

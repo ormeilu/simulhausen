@@ -816,8 +816,32 @@ On GitHub Actions, keep the report of the default branch as an artifact or in a 
 
 ### Reports in pull requests
 
+Detailed reports show a short result for matching snapshots. When a snapshot differs, the report
+shows the changed fields, missing items or extra records. For example, a second refund shows the
+expected and observed counts and the duplicate record. The JSON artifacts retain the full values.
+
+To post the **detailed report** with the dialogue and criterion results, first generate
+`--sim-report-md=reports/report.md` and archive that file. Prepare a separate copy for the comment:
+
+```sh
+uv run simulhausen report fit reports/report.md --output reports/comment.md --max-bytes 60000
+```
+
+A report that fits is copied byte for byte. For larger reports, the command drops passing attempt
+details first. If more space is needed, it keeps the gate and gives the remaining space to failed
+and unverified attempts, preferring checks over a long dialogue. It omits whole blocks and measures
+the final text in UTF-8 bytes, including the omission notice and link. Set `--full-report-url` to
+the uploaded artifact URL on GitHub. On GitLab CI, a report under `CI_PROJECT_DIR` links to its
+path in the job artifacts. Pass `--locale ru` for a Russian notice.
+The detailed comment contains the evidence in its input, so use the report produced with your
+`--sim-export-policy` when sharing filtered evidence.
+
 Use `--sim-report-comment` to generate a short GitHub or GitLab comment with a decision, counts and
-case identifiers. Keep the full Markdown (`--sim-report-md`), JSON and attempt directories in CI artifacts
+case identifiers. Set `--sim-report-comment-max-bytes=N` to override its byte budget; for a standalone
+comparison use `simulhausen report diff BASE.json HEAD.json --comment comment.md --comment-max-bytes N`.
+Detailed and compact comments default to 900,000 bytes in GitLab CI (`GITLAB_CI=true`) and 60,000
+bytes elsewhere, including GitHub Actions. The minimum explicit budget is 256 UTF-8 bytes.
+Keep the full Markdown (`--sim-report-md`), JSON and attempt directories in CI artifacts
 when the team needs the dialogue or database evidence. Both Markdown formats use the hidden
 `<!-- simulhausen-report -->` marker. The full report has a headline such as
 `🟡 88% ▓▓▓▓▓▓▓▓▓░ · PASS 154 / FAIL 21`. The emoji follows the pass rate (🟢 from 90% with no WARN, 🟡 from

@@ -43,7 +43,7 @@ def check_destinations(config: pytest.Config) -> None:
 def publish_report(path: Path, content: str) -> None:
     """Publish a complete file and fail if another writer already claimed its name."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8") as staged:
+    with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="\n") as staged:
         staged.write(content)
         staged.flush()
         os.link(staged.name, path)

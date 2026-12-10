@@ -8,6 +8,8 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env:
+  REFUND_COMMENT_MAX_BYTES: "60000"
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -98,7 +100,7 @@ jobs:
         run: >-
           uv run pytest examples/refund-once.toml --sim-gate=examples/refund-gate.toml
           --sim-artifacts=refund-pytest/attempts --sim-report=refund-pytest/report.json
-          --sim-report-comment=refund-pytest/comment.md
+          --sim-report-comment=refund-pytest/comment.md --sim-report-comment-max-bytes="$REFUND_COMMENT_MAX_BYTES"
       - name: Show the gate in the job summary
         if: always() && hashFiles('refund-pytest/comment.md') != ''
         run: cat refund-pytest/comment.md >> "$GITHUB_STEP_SUMMARY"
@@ -140,8 +142,16 @@ jobs:
           ARTIFACT_URL: ${{ needs.refund-scenario.outputs.artifact_url }}
         run: |
           printf '%s' "$NOTE" | base64 --decode > comment.md
+          comment_bytes=$(wc -c < comment.md)
+          if (( comment_bytes > REFUND_COMMENT_MAX_BYTES )); then
+            echo '::error::Refund gate comment exceeds its UTF-8 byte limit.'
+            exit 1
+          fi
           if [[ "$ATTEMPT" =~ ^[0-9a-fA-F-]{36}$ && -n "$ARTIFACT_URL" ]]; then
-            printf '\n[Download refund attempt %s](%s)\n' "$ATTEMPT" "$ARTIFACT_URL" >> comment.md
+            printf '\n[Download refund attempt %s](<%s>)\n' "$ATTEMPT" "$ARTIFACT_URL" > comment-footer.md
+            if (( comment_bytes + $(wc -c < comment-footer.md) <= REFUND_COMMENT_MAX_BYTES )); then
+              cat comment-footer.md >> comment.md
+            fi
           fi
           endpoint="repos/$GITHUB_REPOSITORY/issues"
           existing=$(gh api --paginate "$endpoint/$PR/comments" --jq \

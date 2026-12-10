@@ -1,6 +1,7 @@
 import json
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from agno.models.message import MessageReferences
@@ -274,7 +275,7 @@ def test_markdown_failure_block_keeps_a_short_reason_intact() -> None:
 def test_markdown_escapes_names_and_pipes() -> None:
     md = to_markdown(_records(_result("a | <b> & c")))
 
-    assert "| a \\| <b> & c |" in md
+    assert "| a \\| &lt;b&gt; &amp; c |" in md
     assert "<b>a | &lt;b&gt; &amp; c</b>" in md
 
 
@@ -754,3 +755,64 @@ def test_comment_has_bounded_cases_and_excludes_private_evidence(
     assert "attempt-0" in text and "&lt;case0&gt;" in text
     assert secret not in text and "<case0>" not in text
     assert text.count("(attempt ") == 5 and len(text) < 1800
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_comment_budget_uses_complete_attempt_links_or_identifiers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, locale: str
+) -> None:
+    job_url = "https://ci.example/job/123"
+    monkeypatch.setenv("CI_JOB_URL", job_url)
+    monkeypatch.setenv("CI_PROJECT_DIR", str(tmp_path))
+    result = _result("🧪 <case> [link] @person " + "🚀" * 38, success=False)
+    result.attempt_id = "run-01"
+    records = _records(result)
+    unlinked = to_comment(records, locale=locale)
+    limit = len(unlinked.encode("utf-8"))
+    result.artifact_dir = str(tmp_path / "attempts" / ("space (folder) " + "x" * 90))
+    full = to_comment(records, locale=locale)
+
+    assert len(full.encode("utf-8")) > limit > len(unlinked)
+    assert "space%20%28folder%29%20" in full
+    assert "&#91;link&#93; &#64;person" in unlinked
+    assert job_url in unlinked
+    assert "<code>run-01</code>" in unlinked
+    assert to_comment(records, locale=locale, max_bytes=limit) == unlinked
+
+
+def test_tight_comment_counts_all_omitted_cases() -> None:
+    records = _records(*[_result(("🚀" * 80) + str(i), success=False) for i in range(7)])
+    comment = to_comment(records, max_bytes=256)
+
+    assert len(comment.encode("utf-8")) <= 256
+    assert comment.startswith(REPORT_MARKER + "\n## Simulation results")
+    assert "Attempts: 0 PASS, 7 FAIL, 0 WARN." in comment
+    assert "7 additional cases in the full report" in comment
+    assert "<code>" not in comment
+
+
+def test_tight_comment_prioritizes_critical_cases_over_gate_threshold_details() -> None:
+    result = _result("critical", success=False)
+    result.attempt_id = "attempt-critical"
+    records = _records(result)
+    gate = evaluate(
+        GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name=result.name, critical=True)]), records
+    )
+
+    comment = to_comment(records, gate=gate, max_bytes=256)
+
+    assert len(comment.encode("utf-8")) <= 256
+    assert "Suite gate: FAIL" in comment
+    assert "Critical product failure" in comment
+    assert "attempt-critical" in comment
+
+
+def test_comment_has_more_headroom_in_gitlab_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_url = "https://ci.example/run/" + "x" * 60_000
+    monkeypatch.setenv("CI_JOB_URL", long_url)
+    monkeypatch.delenv("GITLAB_CI", raising=False)
+    records = _records(_result("case"))
+
+    assert long_url not in to_comment(records)
+    monkeypatch.setenv("GITLAB_CI", "true")
+    assert long_url in to_comment(records)

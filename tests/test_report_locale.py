@@ -4,7 +4,7 @@ from string import Formatter
 
 import pytest
 
-from simulhausen import diff, reporting
+from simulhausen import _comment_budget, _snapshot_report, cli, diff, report_fit, reporting
 from simulhausen._report_locale import _RUSSIAN, ReportMessages
 from simulhausen.harbor import judge, transcript
 
@@ -24,9 +24,20 @@ def test_catalog_covers_report_messages_and_keeps_interpolation_fields() -> None
             "product failure",
             "unverified",
             "UNVERIFIED",
+            "passed",
+            "failed",
+            "inconclusive",
+            "Unexpected field {path} = {observed}.",
+            "Missing field {path} = {expected}.",
+            "At {path}, expected {expected}, observed {observed}.",
+            "Item order differs at {path}. Expected {expected}, observed {observed}.",
+            "Shared items are in a different order at {path}.",
+            "Missing item at {path}: {expected}.",
+            "Extra item at {path}: {observed}.",
+            "Extra duplicate item at {path}: {observed}.",
         }
     )
-    for module in (reporting, diff, judge, transcript):
+    for module in (reporting, diff, judge, transcript, report_fit, _comment_budget, _snapshot_report, cli):
         source = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         messages.update(
             node.args[0].value
@@ -37,7 +48,7 @@ def test_catalog_covers_report_messages_and_keeps_interpolation_fields() -> None
             and isinstance(node.args[0], ast.Constant)
             and isinstance(node.args[0].value, str)
         )
-    assert messages == _RUSSIAN.keys()
+    assert messages == _RUSSIAN.keys(), (sorted(messages - _RUSSIAN.keys()), sorted(_RUSSIAN.keys() - messages))
     formatter = Formatter()
     for english, russian in _RUSSIAN.items():
         assert english != russian

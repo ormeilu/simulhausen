@@ -798,6 +798,23 @@ class ScenarioStatus(StrEnum):
     WARN = "warn"
 
 
+class _SnapshotCheck(BaseModel):
+    number: int
+    name: str | None
+    snapshot: str
+    step: int | None
+    expected: JsonValue
+    observed: JsonValue
+
+
+class _SnapshotReport(BaseModel):
+    """Private presentation evidence for the deterministic snapshot verdicts."""
+
+    checks: list[_SnapshotCheck]
+    criterion_count: int
+    failure_reason: str | None
+
+
 @dataclass
 class ScenarioResult:
     """Outcome of one scenario: overall success plus a per-criterion breakdown."""
@@ -834,6 +851,7 @@ class ScenarioResult:
     # Identity shared with the event stream and any saved transcript.
     attempt_id: str | None = None
     artifact_dir: str | None = None
+    _snapshot_report: _SnapshotReport | None = field(default=None, repr=False, compare=False)
 
     @property
     def status(self) -> ScenarioStatus:
@@ -860,6 +878,9 @@ class ScenarioResult:
 
     def failure_summary(self) -> str:
         """Readable failure explanation, for ``assert result.success, result.failure_summary()``."""
+        return self._format_failure_summary(self.failure_reason, self.verdicts)
+
+    def _format_failure_summary(self, reason: str | None, verdicts: Sequence[CriterionVerdict]) -> str:
         if self.success:
             return ""
         if self.harness_error:
@@ -869,13 +890,13 @@ class ScenarioResult:
         else:
             headline = "failed"
         parts = [f"scenario {self.name!r} {headline}"]
-        if self.failure_reason:
-            parts.append(f"reason: {self.failure_reason}")
-        if self.reasoning and self.reasoning != self.failure_reason:
+        if reason:
+            parts.append(f"reason: {reason}")
+        if self.reasoning and self.reasoning != reason:
             parts.append(f"judge: {self.reasoning}")
         if self.judge_score is not None and not self.judge_score.passed:
             parts.append(f"judge score {self.judge_score.raw_score}/10 below {self.judge_score.threshold}")
-        parts.extend(f"criterion {v.status}: {v.criterion} ({v.reasoning})" for v in self.verdicts if not v.passed)
+        parts.extend(f"criterion {v.status}: {v.criterion} ({v.reasoning})" for v in verdicts if not v.passed)
         return "; ".join(parts)
 
 

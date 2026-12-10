@@ -34,7 +34,9 @@ async def test_refund_evidence_survives_teardown(refund: ScenarioSpec, duplicate
     assert saved.snapshots[2].value == [{"order": "1042", "cents": 4900}] * (2 if duplicate else 1)
     assert partials[0].snapshots == saved.snapshots[:1]
     assert len(saved.agent_turns) == 2 and saved.agent_turns[1].tools[0]["tool_name"] == "issue_refund"
-    assert "observed" in judgement.markdown()
+    markdown = judgement.markdown()
+    assert "Both arrays are empty." in markdown
+    assert "Expected items: 1 · Observed: 2" in markdown if duplicate else markdown.count("Matching items: 1") == 2
     report = judgement.to_json_dict(judgement.reward())
     assert report["attempt_id"] == transcript.thread_id
     assert report["snapshots"][-1]["value"] == saved.snapshots[-1].value

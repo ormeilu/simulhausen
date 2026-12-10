@@ -31,7 +31,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn
 
 from simulhausen import __version__
-from simulhausen._report_locale import REPORT_LOCALES
+from simulhausen._comment_budget import comment_max_bytes
+from simulhausen._report_locale import REPORT_LOCALES, ReportMessages
+from simulhausen._snapshot_report import failure_summary, snapshot_details, snapshot_title
 from simulhausen.diff import diff_reports, load_report
 from simulhausen.events import _EventFileError, event_streams
 from simulhausen.harbor.errors import ConfigError
@@ -114,13 +116,24 @@ def _cmd_play(args: argparse.Namespace) -> int:
 def _finish_judgement(args: argparse.Namespace, judgement: Judgement) -> int:
     reward = write_judge_outputs(args.out, judgement, args.rewards, args.warn_reward, locale=args.locale)
     result = judgement.result
+    msg = ReportMessages(args.locale)
     print(f"{result.status.value.upper()} {judgement.spec.id}")
-    if not result.success:
-        print(f"  {result.failure_summary()}")
+    if reason := failure_summary(result):
+        print(f"  {reason}")
     for graded in judgement.criteria:
         print(f"  criterion {graded.number} {graded.verdict.status}: {graded.verdict.criterion}")
+    snapshots = {check.number: check for check in result._snapshot_report.checks} if result._snapshot_report else {}
     for check in judgement.checks:
-        print(f"  check {check.number} {check.status}: {check.label}")
+        if (snapshot := snapshots.get(check.number)) is None:
+            print(f"  check {check.number} {check.status}: {check.label}")
+            continue
+        label = snapshot_title(snapshot, msg)
+        print(
+            "  "
+            + msg("Check {number} ({status}): {label}", number=check.number, status=msg.text(check.status), label=label)
+        )
+        for line in snapshot_details(snapshot, check.passed is True, msg):
+            print(f"    {line}")
     if reward is None:
         print(f"no {REWARD_FILE} written: WARN is not a verdict (--warn-reward zero writes a reward of 0)")
         return EXIT_UNVERIFIED
@@ -203,20 +216,45 @@ _HARBOR_AGENTS: Final = {
 
 def _cmd_report_diff(args: argparse.Namespace) -> int:
     try:
+        max_bytes = comment_max_bytes(args.comment_max_bytes, locale=args.locale)
         diff = diff_reports(load_report(args.base), load_report(args.head), tolerance=args.tolerance)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     outputs = (
         (args.md, lambda: diff.to_markdown(locale=args.locale)),
-        (args.comment, lambda: diff.to_comment(locale=args.locale)),
+        (args.comment, lambda: diff.to_comment(locale=args.locale, max_bytes=max_bytes)),
         (args.json, lambda: json.dumps(diff.to_dict(), ensure_ascii=False, indent=2)),
     )
     for path, render in outputs:
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render(), encoding="utf-8")
+            path.write_text(render(), encoding="utf-8", newline="\n")
     print(diff.to_text(locale=args.locale))
     return EXIT_REGRESSION if args.fail_on_regression and diff.has_regressions else EXIT_OK
+
+
+def _cmd_report_fit(args: argparse.Namespace) -> int:
+    from simulhausen.report_fit import fit_report, gitlab_artifact_url
+
+    msg = ReportMessages(args.locale)
+    try:
+        body = args.report.read_bytes().decode("utf-8")
+        note = fit_report(
+            body,
+            max_bytes=args.max_bytes,
+            full_report_url=args.full_report_url or gitlab_artifact_url(args.report),
+            locale=args.locale,
+        )
+        if args.output is None:
+            sys.stdout.buffer.write(note.encode("utf-8"))
+        else:
+            if args.output.exists() and args.report.samefile(args.output):
+                raise ConfigError(msg("Choose a comment output different from the full report"))
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_bytes(note.encode("utf-8"))
+    except (ValueError, OSError) as exc:
+        raise ConfigError(str(exc)) from exc
+    return EXIT_OK
 
 
 def _harbor_agent_hint(task_dirs: list[Path]) -> str:
@@ -268,8 +306,17 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument("file", type=Path, metavar="FILE")
     watch.add_argument("--once", action="store_true", help="show the last recorded state and exit")
     watch.set_defaults(handler=watch_command)
-    report = commands.add_parser("report", help="work with JSON reports", description="Work with --sim-report files.")
+    report = commands.add_parser(
+        "report", help="work with simulation reports", description="Compare results or prepare a report for review."
+    )
     report_commands = report.add_subparsers(metavar="COMMAND", required=True)
+    fit = report_commands.add_parser("fit", help="fit an existing detailed Markdown report into a CI comment")
+    fit.add_argument("report", type=Path, help="the full Markdown file generated by --sim-report-md")
+    fit.add_argument("--output", type=Path, help="write the comment here (default: standard output)")
+    fit.add_argument("--max-bytes", type=int, help="UTF-8 byte budget for the complete comment")
+    fit.add_argument("--full-report-url", help="the archived full report URL (detected on GitLab CI)")
+    fit.add_argument("--locale", choices=REPORT_LOCALES, default="en", help="language for the omission notice")
+    fit.set_defaults(handler=_cmd_report_fit)
     diff_parser = report_commands.add_parser(
         "diff",
         help="compare a run with a baseline run",
@@ -279,6 +326,11 @@ def build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("head", type=Path, metavar="HEAD", help="the report of this run")
     diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the detailed Markdown artifact to PATH")
     diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short evidence-free CI comment")
+    diff_parser.add_argument(
+        "--comment-max-bytes",
+        metavar="BYTES",
+        help="limit the UTF-8 bytes in the CI comment (default: 900000 on GitLab CI, elsewhere 60000)",
+    )
     diff_parser.add_argument("--json", type=Path, metavar="PATH", help="write the comparison as JSON to PATH")
     diff_parser.add_argument(
         "--locale",

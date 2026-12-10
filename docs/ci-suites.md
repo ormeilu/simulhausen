@@ -59,6 +59,8 @@ pytest --sim-suite=ci-artifacts/release.json \
 
 The command runs just the release by default. Append a path such as `tests/unit` to run regular pytest tests in the same process. An independent failed assertion still fails CI. The JSON report records the original pytest exit code alongside the gate decision. Archive `results.json` even if pytest exits nonzero. Its full attempt records may contain private evidence.
 
+Use `--sim-report-comment-max-bytes` to set the compact comment's UTF-8 byte limit. The limit covers the CI comment file and leaves the JSON and full Markdown artifacts intact.
+
 To archive shareable reports and attempt bundles, use `--sim-export-policy` and fresh output paths.
 Keep the release manifest in its private artifact. [Evidence export configuration](evidence-exports.md)
 

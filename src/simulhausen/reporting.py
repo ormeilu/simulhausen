@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
+from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
 from simulhausen._report_locale import ReportMessages
+from simulhausen._snapshot_report import snapshot_details, snapshot_title
 from simulhausen.config import get_config
 from simulhausen.types import (
     CriterionVerdict,
@@ -21,6 +24,7 @@ from simulhausen.types import (
     ScenarioStatus,
     TrialsResult,
     Usage,
+    _SnapshotReport,
 )
 
 if TYPE_CHECKING:
@@ -407,12 +411,18 @@ def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None =
     for record in records:
         result = record.result
         details: list[str] = []
-        if result.failure_reason:
-            details.append(f"[red]{escape(result.failure_reason)}[/red]")
-        details.extend(
-            f"{_CONSOLE_MARK[v.status]} {escape(v.criterion)} [dim]({escape(v.reasoning)})[/dim]"
-            for v in result.verdicts
-        )
+        report = result._snapshot_report
+        failure_reason = report.failure_reason if report is not None else result.failure_reason
+        if failure_reason:
+            details.append(f"[red]{escape(failure_reason)}[/red]")
+        snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
+        for index, verdict in enumerate(result.verdicts, 1):
+            mark = _CONSOLE_MARK[verdict.status]
+            if (snapshot := snapshots.get(index)) is not None:
+                details.append(f"{mark} {escape(snapshot_title(snapshot, msg))}")
+                details.extend(f"  {escape(line)}" for line in snapshot_details(snapshot, verdict.passed, msg))
+            else:
+                details.append(f"{mark} {escape(verdict.criterion)} [dim]({escape(verdict.reasoning)})[/dim]")
         if result.judge_score is not None:
             score = result.judge_score
             mark = _CONSOLE_MARK["passed" if score.passed else "failed"]
@@ -486,6 +496,11 @@ def _md_escape(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
+def _inline_text(text: str) -> str:
+    """Keep author- and judge-supplied text inside its Markdown line."""
+    return _html_escape(" ".join(text.splitlines()))
+
+
 def _table_row(*cells: str) -> str:
     return "| " + " | ".join(cells) + " |"
 
@@ -519,26 +534,56 @@ def _ci_job_url() -> str:
     return ""
 
 
+_COMMENT_PUNCTUATION = str.maketrans({char: f"&#{ord(char)};" for char in "\\`*[]!#~@"})
+
+
+def _comment_text(value: str) -> str:
+    text = " ".join(value.split()).encode("utf-8", errors="replace").decode("utf-8")
+    return _html_escape(text).translate(_COMMENT_PUNCTUATION)
+
+
+def _comment_url(value: str) -> str:
+    if not value:
+        return ""
+    try:
+        url = urlsplit(value)
+    except ValueError:
+        return ""
+    if url.scheme not in {"http", "https"} or not url.netloc or url.username is not None:
+        return ""
+    return quote(value, safe=":/?%&=+#;,$!@~'", errors="replace")
+
+
+def _comment_job(budget: CommentBudget, msg: ReportMessages) -> str:
+    url = _comment_url(_ci_job_url())
+    return budget.take("\n" + msg("CI job: {url}", url=url) + "\n") if url else ""
+
+
 def _comment_id(value: str) -> str:
     """Bound each user-controlled identifier, including node IDs with pytest parameter values."""
     text = " ".join(value.split())
     if len(text) > 80:
         text = text[:79] + "…"
-    return f"<code>{_html_escape(text)}</code>"
+    return f"<code>{_comment_text(text)}</code>"
 
 
 def _comment_attempt(
     attempt_id: str | None, artifact_dir: str | None, msg: ReportMessages, *, opaque_only: bool = False
-) -> str:
+) -> tuple[str, ...]:
     if not attempt_id:
-        return ""
+        return ("",)
     if opaque_only:
         try:
             attempt_id = str(UUID(attempt_id))
         except ValueError:
-            return ""
+            return ("",)
     label = msg("attempt {identifier}", identifier=_comment_id(attempt_id))
-    if artifact_dir and (job := os.environ.get("CI_JOB_URL")) and (project := os.environ.get("CI_PROJECT_DIR")):
+    identifier = f" ({label})"
+    if (
+        artifact_dir
+        and (job := _comment_url(os.environ.get("CI_JOB_URL", "")))
+        and (project := os.environ.get("CI_PROJECT_DIR"))
+    ):
         directory = Path(artifact_dir)
         try:
             relative = directory.resolve().relative_to(Path(project).resolve())
@@ -546,8 +591,8 @@ def _comment_attempt(
             pass
         else:
             url = f"{job.rstrip('/')}/artifacts/browse/{quote(relative.as_posix())}/"
-            return f" ([{label}](<{url}>))"
-    return f" ({label})"
+            return f" ([{label}](<{url}>))", identifier
+    return (identifier,)
 
 
 def to_comment(
@@ -557,10 +602,16 @@ def to_comment(
     comparison: ReportDiff | None = None,
     export_policy: EvidenceExportPolicy | None = None,
     locale: str = "en",
+    max_bytes: int | None = None,
 ) -> str:
-    """Compact CI comment containing counts and identifiers only. Link to the job for full evidence."""
+    """UTF-8 bounded CI comment containing counts, identifiers and links to the evidence."""
     return _render_comment(
-        records, gate=gate, comparison=comparison, anonymous=export_policy is not None, locale=locale
+        records,
+        gate=gate,
+        comparison=comparison,
+        anonymous=export_policy is not None,
+        locale=locale,
+        max_bytes=max_bytes,
     )
 
 
@@ -572,10 +623,12 @@ def _render_comment(
     anonymous: bool,
     locale: str,
     artifact_dirs: frozenset[str] = frozenset(),
+    max_bytes: int | None = None,
 ) -> str:
     from simulhausen.diff import _CASE_REASONS, _POLICY_REASONS
 
     msg = ReportMessages(locale)
+    budget = CommentBudget(max_bytes, locale=locale)
     counts = dict.fromkeys(ScenarioStatus, 0)
     # Link a case to one observed nonpassing attempt, even if a later trial passed.
     attempts: dict[tuple[str | None, str | None], ScenarioResult] = {}
@@ -588,11 +641,20 @@ def _render_comment(
             previous is None or (status is ScenarioStatus.FAIL and previous.status is ScenarioStatus.WARN)
         ):
             attempts[key] = record.result
-    lines = [REPORT_MARKER]
+    title = msg("Suite gate: {status}", status=gate.status.upper()) if gate else msg("Simulation results")
+    heading = budget.take(f"{REPORT_MARKER}\n## {title}\n")
+    totals = msg(
+        "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
+        passed=counts[ScenarioStatus.PASS],
+        failed=counts[ScenarioStatus.FAIL],
+        warned=counts[ScenarioStatus.WARN],
+    )
+    totals = budget.take(f"\n{totals}\n")
+    job = _comment_job(budget, msg)
+    comparison_summary = comparison._comment_summary(budget, msg) if comparison is not None else ""
+    details: list[str] = []
     if gate is not None:
-        lines += [
-            "## " + msg("Suite gate: {status}", status=gate.status.upper()),
-            "",
+        details = [
             msg(
                 "Verified {verified}/{total} cases (minimum {minimum:g}). "
                 "Ordinary scenarios passed {passed}/{ordinary} (FAIL below {fail:g}, WARN below {warn:g}).",
@@ -606,10 +668,11 @@ def _render_comment(
             ),
         ]
         if gate.pytest_exit_code_before_gate:
-            lines.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
+            details.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
         # Critical rules are represented by their case decisions below. Suite-level reasons are static labels.
-        lines.extend(
-            msg.text(reason) if reason in _POLICY_REASONS or reason == "All gate thresholds met" else reason
+        policy_reasons = _POLICY_REASONS | {"All gate thresholds met"}
+        details.extend(
+            msg.text(reason) if reason in policy_reasons else _comment_text(reason)
             for reason in gate.reasons
             if not reason.startswith("Critical scenario ") and (not anonymous or reason in _POLICY_REASONS)
         )
@@ -621,19 +684,9 @@ def _render_comment(
             if case.status != "pass"
         }
     else:
-        lines.append("## " + msg("Simulation results"))
         affected = {key: attempt.status.value.upper() for key, attempt in attempts.items()}
-    lines += [
-        "",
-        msg(
-            "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
-            passed=counts[ScenarioStatus.PASS],
-            failed=counts[ScenarioStatus.FAIL],
-            warned=counts[ScenarioStatus.WARN],
-        ),
-        "",
-    ]
-    for index, ((test_id, name), reason) in enumerate(list(affected.items())[:5], 1):
+    rows = []
+    for index, ((test_id, name), reason) in enumerate(list(affected.items())[:MAX_COMMENT_CASES], 1):
         # A pytest parameter ID can contain the raw prompt or arguments supplied to the test.
         public_id = test_id.partition("[")[0] if test_id else None
         case_id = " / ".join(_comment_id(value) for value in (public_id, name) if value is not None)
@@ -643,6 +696,8 @@ def _render_comment(
                 reason = msg("Case requires review")
         if reason in _CASE_REASONS or reason == "Critical case unverified":
             reason = msg.text(reason)
+        else:
+            reason = _comment_text(reason)
         attempt = attempts.get((test_id, name))
         attempt_ref = (
             _comment_attempt(
@@ -652,16 +707,21 @@ def _render_comment(
                 opaque_only=anonymous,
             )
             if attempt
-            else ""
+            else ("",)
         )
-        lines.append(f"- {reason}: {case_id}{attempt_ref}")
-    if len(affected) > 5:
-        lines.append("- " + msg("{count} additional cases in the full report", count=len(affected) - 5))
-    if comparison is not None:
-        lines += ["", *comparison._comment_lines(msg, anonymous=anonymous, artifact_dirs=artifact_dirs)]
-    if url := _ci_job_url():
-        lines += ["", msg("CI job: {url}", url=url)]
-    return "\n".join(lines).rstrip() + "\n"
+        rows.append(tuple(f"- {reason}: {case_id}{reference}" for reference in attempt_ref))
+    case_details = budget.take_cases(
+        rows, total=len(affected), omitted=lambda count: msg("{count} additional cases in the full report", count=count)
+    )
+    comparison_details = (
+        comparison._comment_details(budget, msg, anonymous=anonymous, artifact_dirs=artifact_dirs)
+        if comparison is not None and comparison_summary
+        else ""
+    )
+    gate_info = ""
+    for detail in details:
+        gate_info += budget.take(("" if gate_info else "\n") + detail + "\n")
+    return heading + gate_info + totals + case_details + comparison_summary + comparison_details + job
 
 
 def to_markdown(
@@ -679,6 +739,7 @@ def to_markdown(
     redactor = export_policy._redactor() if export_policy else None
     if redactor is not None:
         redactor.observe(_report_payload(records, evidence=True, gate=gate))
+        _observe_snapshot_reports(records, redactor)
     return _render_markdown(records, gate=gate, redactor=redactor, locale=locale)
 
 
@@ -725,9 +786,10 @@ def _render_markdown(
     ]
     for record in records:
         result = record.result
-        tools = " → ".join(f"`{redact(name)}`" for name in result.tool_calls) or "-"
+        tools = " → ".join(f"`{_inline_text(redact(name))}`" for name in result.tool_calls) or "-"
         lines.append(
-            f"| {_md_escape(redact(_label(result, msg)))} | {_MD_STATUS[result.status]} | {_criteria_count(result)} "
+            f"| {_md_escape(_inline_text(redact(_label(result, msg))))} | {_MD_STATUS[result.status]} "
+            f"| {_criteria_count(result)} "
             f"| {result.turns} | {msg('{seconds:.1f}s', seconds=result.total_time)} | {tools} |"
         )
     lines += ["", "</details>", ""]
@@ -742,31 +804,47 @@ def _render_markdown(
             "<details>",
             (
                 f"<summary>{_MD_STATUS[result.status]} ({_criteria_count(result)}) · "
-                f"<b>{_html_escape(redact(_label(result, msg)))}</b> · {turns}</summary>"
+                f"<b>{_inline_text(redact(_label(result, msg)))}</b> · {turns}</summary>"
             ),
             "",
         ]
-        if result.failure_reason:
-            lines += _failure_block(redact(result.failure_reason), msg, harness_error=result.harness_error)
+        report = result._snapshot_report
+        failure_reason = report.failure_reason if report is not None else result.failure_reason
+        if failure_reason:
+            lines += _failure_block(redact(failure_reason), msg, harness_error=result.harness_error)
         if result.reasoning:
-            lines += [f"**{msg('Judge summary')}:** _{_md_escape(reasoning(result.reasoning))}_", ""]
+            lines += [f"**{msg('Judge summary')}:** _{_inline_text(reasoning(result.reasoning))}_", ""]
         if result.judge_score is not None:
             score = result.judge_score
-            score_reason = f" (_{reasoning(score.reasoning)}_)" if score.reasoning else ""
+            score_reason = f" (_{_inline_text(reasoning(score.reasoning))}_)" if score.reasoning else ""
             score_display = msg("{score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold)
             mark = _MD_MARK["passed" if score.passed else "failed"]
             lines += [f"**{msg('Judge score')}:** {mark} {score_display}{score_reason}", ""]
         if result.verdicts:
             lines.append(f"**{msg('Criteria')}:**")
-            lines += [
-                f"- {_MD_MARK[v.status]} {redact(v.criterion)}: _{reasoning(v.reasoning)}_" for v in result.verdicts
-            ]
+            snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
+            for index, verdict in enumerate(result.verdicts, 1):
+                mark = _MD_MARK[verdict.status]
+                if (snapshot := snapshots.get(index)) is not None:
+                    title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
+                    where = " " + msg("(script[{step}])", step=snapshot.step) if snapshot.step is not None else ""
+                    lines.append(f"- {mark} {title}{where}")
+                    lines.extend(snapshot_details(snapshot, verdict.passed, msg, markdown=True, redactor=redactor))
+                else:
+                    criterion = _inline_text(redact(verdict.criterion))
+                    explanation = _inline_text(reasoning(verdict.reasoning))
+                    lines.append(f"- {mark} {criterion}: _{explanation}_")
         if result.tool_calls:
-            lines += ["", f"**{msg('Tools')}:** " + " → ".join(f"`{redact(name)}`" for name in result.tool_calls)]
+            lines += [
+                "",
+                f"**{msg('Tools')}:** " + " → ".join(f"`{_inline_text(redact(name))}`" for name in result.tool_calls),
+            ]
         if result.usage:
             lines += ["", f"**{msg('Agent usage')}:** {_usage_text(result.usage, msg)}"]
         if history := _chat_history(result.messages, redact=redact, dialogue=dialogue):
-            lines += ["", f"**{msg('Dialogue')}:**", "", "```text", history, "```"]
+            ticks = max((len(run) for run in re.findall(r"`{3,}", history)), default=2)
+            fence = "`" * (ticks + 1)
+            lines += ["", f"**{msg('Dialogue')}:**", "", fence + "text", history, fence]
         lines += ["", "</details>", ""]
     lines += ["</details>", ""]
 
@@ -782,7 +860,7 @@ def _render_markdown(
         for trials in stats.reliability:
             rate = f"{trials.pass_rate:.0%}" if trials.judged else "-"
             pass_hat = msg.number(trials.pass_hat(), ".2f") if trials.judged else "-"
-            name = _md_escape(redact(trials.name))
+            name = _md_escape(_inline_text(redact(trials.name)))
             lines.append(
                 f"| {name}{' 🎲' if trials.flaky else ''} | {trials.trials} | {trials.passed} "
                 f"| {trials.failed} | {trials.warned} | {rate} | {pass_hat} |"
@@ -795,6 +873,7 @@ def _render_markdown(
             "",
         ]
 
+    unique_tools = ", ".join(f"`{_inline_text(redact(t))}`" for t in stats.unique_tools) or "-"
     lines += [
         "### 📊 " + msg("Summary"),
         "",
@@ -830,7 +909,7 @@ def _render_markdown(
         _table_row(msg("Dialogue turns"), str(stats.turns_total)),
         _table_row(
             msg("Tool calls"),
-            f"{stats.tool_calls_total} ({', '.join(f'`{redact(t)}`' for t in stats.unique_tools) or '-'})",
+            f"{stats.tool_calls_total} ({unique_tools})",
         ),
         _table_row(msg("Script/runtime errors"), str(stats.script_errors)),
         _table_row(
@@ -882,6 +961,7 @@ def to_json(
     if export_policy is not None:
         redactor = export_policy._redactor()
         redactor.observe(payload if evidence else _report_payload(records, evidence=True, gate=gate, suite=suite))
+        _observe_snapshot_reports(records, redactor)
         payload = redactor.project(payload)
     return json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -923,7 +1003,15 @@ def _report_payload(
     return payload
 
 
-def serialize_records(records: list[ScenarioRecord], *, evidence: bool = False) -> list[dict[str, Any]]:
+def _observe_snapshot_reports(records: list[ScenarioRecord], redactor: _Redactor) -> None:
+    for record in records:
+        if (report := record.result._snapshot_report) is not None:
+            redactor.observe(report.model_dump(mode="json"))
+
+
+def serialize_records(
+    records: list[ScenarioRecord], *, evidence: bool = False, _snapshot_details: bool = False
+) -> list[dict[str, Any]]:
     """Plain, execnet-safe payload (the pytest-xdist worker -> controller hop); see :func:`to_json`."""
     return [
         {
@@ -952,6 +1040,11 @@ def serialize_records(records: list[ScenarioRecord], *, evidence: bool = False) 
         | ({"artifact_dir": record.result.artifact_dir} if record.result.artifact_dir is not None else {})
         | ({"provenance": record.provenance} if record.provenance else {})
         | ({"judge_calls": [call.to_dict() for call in record.result.judge_calls]} if evidence else {})
+        | (
+            {"_snapshot_report": record.result._snapshot_report.model_dump(mode="json")}
+            if _snapshot_details and record.result._snapshot_report is not None
+            else {}
+        )
         for record in records
     ]
 
@@ -965,6 +1058,7 @@ def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
     records: list[ScenarioRecord] = []
     for item in payload:
         judge_score = item.get("judge_score")
+        snapshot_report = item.get("_snapshot_report")
         usage, trial, trials = item.get("usage"), item.get("trial"), item.get("trials")
         messages: list[Message] = [
             {"role": "assistant" if message["role"] == "assistant" else "user", "content": str(message["content"])}
@@ -996,6 +1090,9 @@ def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
                     usage=Usage.from_dict(usage) if usage else None,
                     trial=int(trial) if trial is not None else None,
                     trials=int(trials) if trials is not None else None,
+                    _snapshot_report=_SnapshotReport.model_validate(snapshot_report)
+                    if snapshot_report is not None
+                    else None,
                 ),
             )
         )

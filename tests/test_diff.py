@@ -466,3 +466,29 @@ def test_cli_note_is_bounded_and_excludes_evidence(tmp_path: Path, monkeypatch: 
     assert "attempt-0" in text
     assert "DATA" not in text
     assert "ERRORDATA" in md.read_text()
+
+
+def test_cli_note_configures_utf8_limit_without_changing_full_report(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = [f"🧪 {i} " + "🚀" * 80 for i in range(7)]
+    base = _write(tmp_path / "base.json", _report(*[_scenario(name) for name in names]))
+    head_report = _report(*[_scenario(name, "fail", failure_reason="PRIVATE_EVIDENCE") for name in names])
+    head_report["gate"] = {"status": "fail"}
+    head = _write(tmp_path / "head.json", head_report)
+    markdown, comment = tmp_path / "full.md", tmp_path / "comment.md"
+    command = ["report", "diff", str(base), str(head), "--locale", "ru"]
+    command += ["--md", str(markdown), "--comment", str(comment)]
+
+    assert main([*command, "--comment-max-bytes", "512", "--fail-on-regression"]) == EXIT_REGRESSION
+    raw = comment.read_bytes()
+    text = raw.decode("utf-8")
+    assert len(raw) <= 512
+    assert text.startswith(DIFF_MARKER + "\nПроверка набора: FAIL")  # noqa: RUF001
+    assert "начали падать: 7" in text
+    assert "Другие сценарии в полном сравнении: 7" in text
+    assert "PRIVATE_EVIDENCE" not in text
+    assert "PRIVATE_EVIDENCE" in markdown.read_text(encoding="utf-8")
+    assert main([*command, "--comment-max-bytes", "255"]) == EXIT_USAGE
+    assert "не меньше 256" in capsys.readouterr().err
+    assert comment.read_bytes() == raw

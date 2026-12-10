@@ -525,6 +525,17 @@ def test_gate_warn_is_green_and_all_reports_show_the_policy(project: pytest.Pyte
     assert strict.ret == pytest.ExitCode.TESTS_FAILED
 
 
+def test_standalone_markdown_compares_reply_times_without_a_ci_comment(project: pytest.Pytester) -> None:
+    project.makepyfile(test_scenarios=SCENARIOS)
+    test = "test_scenarios.py::test_good_scenario"
+    project.runpytest_subprocess(test, "--sim-report=base.json").assert_outcomes(passed=1)
+    project.runpytest_subprocess(test, "--sim-report-baseline=base.json", "--sim-report-md=current.md").assert_outcomes(
+        passed=1
+    )
+    markdown = (project.path / "current.md").read_text()
+    assert "Median target reply latency" in markdown and markdown.count("(n=1)") == 2
+
+
 @pytest.mark.parametrize(("with_export_policy", "parallel"), [(False, False), (True, False), (True, True)])
 def test_pytest_locale_reaches_reports_and_baseline_comment(
     project: pytest.Pytester, with_export_policy: bool, parallel: bool

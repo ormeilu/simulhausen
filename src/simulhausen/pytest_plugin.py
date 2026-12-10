@@ -100,7 +100,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--sim-report-baseline",
         type=Path,
         metavar="BASE.json",
-        help="append a comparison with BASE.json to --sim-report-comment",
+        help="compare against BASE.json in the Markdown report and CI comment",
     )
     group.addoption("--sim-report", default=None, metavar="PATH", help="write the JSON scenario report to PATH")
     group.addoption(
@@ -311,7 +311,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
     suite = config.stash.get(ci_suites.SUITE, None)
     published = suite.report() if suite else None
     comparison = None
-    if config.getoption("--sim-report-comment") and _BASELINE in config.stash:
+    if _BASELINE in config.stash and (config.getoption("--sim-report-md") or config.getoption("--sim-report-comment")):
         head = _report_payload(records, gate=gate, suite=published)
         comparison = diff_reports(config.stash[_BASELINE], head)
     if export := config.stash.get(EXPORT, None):

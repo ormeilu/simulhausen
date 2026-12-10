@@ -1,4 +1,4 @@
-"""Script steps: ``user()``, ``agent()``, ``judge()``, ``message()``, ``proceed()``,
+"""Script steps: ``user()``, ``agent()``, ``judge()``, ``check()``, ``message()``, ``proceed()``,
 ``succeed()``, ``fail()``, plus plain callables used as assertions.
 
 A callable step receives the :class:`~simulhausen.types.ScenarioState` and may
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AgentStep",
+    "CheckStep",
     "FailStep",
     "JudgeStep",
     "MessageStep",
@@ -31,6 +32,7 @@ __all__ = [
     "SucceedStep",
     "UserStep",
     "agent",
+    "check",
     "fail",
     "judge",
     "message",
@@ -94,6 +96,18 @@ class JudgeStep:
 
 
 @dataclass(frozen=True)
+class CheckStep:
+    """Record an independent assertion verdict at this point in the script."""
+
+    name: str
+    assertion: Callable[[ScenarioState], Awaitable[None] | None]
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("check() requires a non-blank name")
+
+
+@dataclass(frozen=True)
 class ProceedStep:
     """Let the user simulator and the agent talk on their own for a while."""
 
@@ -122,6 +136,7 @@ type ScriptStep = (
     | MessageStep
     | AddressedStep
     | JudgeStep
+    | CheckStep
     | ProceedStep
     | SucceedStep
     | FailStep
@@ -165,6 +180,16 @@ def judge(criteria: list[str] | None = None, *, additional_context: str | None =
     if criteria is not None and not criteria:
         raise ValueError("judge(criteria=[]) has nothing to check; pass None to use the judge's own criteria")
     return JudgeStep(criteria=tuple(criteria) if criteria is not None else None, additional_context=additional_context)
+
+
+def check(name: str, assertion: Callable[[ScenarioState], Awaitable[None] | None]) -> CheckStep:
+    """Run a sync or async assertion and record a verdict under a stable, unique name.
+
+    Returning ``None`` passes. ``AssertionError`` fails the check and
+    :class:`~simulhausen.MissingEvidence` makes it inconclusive. Both verdicts
+    allow the script to continue. Other exceptions abort the run as usual.
+    """
+    return CheckStep(name, assertion)
 
 
 def proceed(

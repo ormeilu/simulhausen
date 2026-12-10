@@ -679,7 +679,7 @@ type CriterionStatus = Literal["passed", "failed", "inconclusive"]
 
 
 class CriterionVerdict(BaseModel):
-    """The judge's verdict on one criterion.
+    """The verdict of a judge or a deterministic check on one criterion.
 
     Field order is the order the judge fills them in: restate the criterion as
     a positive requirement, reason about it, and only then pick a status. With a

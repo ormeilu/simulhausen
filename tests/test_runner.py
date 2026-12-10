@@ -144,6 +144,41 @@ def _roles(result: ScenarioResult) -> list[str]:
     return [m["role"] for m in result.messages]
 
 
+async def test_named_check_survives_rejudging_and_success_step() -> None:
+    def reject_reply(state: ScenarioState) -> None:
+        assert state.last_agent_message_str() == "approved", "expected approval"
+
+    result = await play(
+        ReplyAdapter(),
+        FakeJudge(),
+        script=[
+            sim.agent("denied"),
+            sim.judge(),
+            sim.check("Approves the request", reject_reply),
+            sim.judge(),
+            sim.succeed(),
+        ],
+    )
+
+    assert result.status == ScenarioStatus.FAIL
+    assert len(result.judge_calls) == 2
+    assert _verdict_pairs(result) == [("is polite", "passed"), ("Approves the request", "failed")]
+
+
+async def test_named_check_rejects_non_none_results() -> None:
+    with pytest.raises(TypeError, match=r"Returns false.*must return None"):
+        await play(ReplyAdapter(), script=[sim.check("Returns false", lambda _: False)])  # ty: ignore[invalid-argument-type]
+
+
+async def test_named_checks_reject_duplicate_names() -> None:
+    def valid_reply(state: ScenarioState) -> None:
+        assert state.last_agent_message_str() == "approved"
+
+    check = sim.check("Returns approval", valid_reply)
+    with pytest.raises(ValueError, match="Duplicate check name 'Returns approval'"):
+        await play(ReplyAdapter(), script=[sim.agent("approved"), check, check])
+
+
 # -- auto mode and proceed ----------------------------------------------------
 
 

@@ -86,6 +86,75 @@ def test_reports_and_terminal_summary(project: pytest.Pytester) -> None:
     assert "<b>bad scenario</b>" in markdown
 
 
+def test_report_preserves_independent_check_outcomes(pytester: pytest.Pytester) -> None:
+    pytester.makeini(INI)
+    pytester.makepyfile(
+        test_checks="""
+        import pytest
+        import simulhausen as sim
+
+        def wrong_reply(state):
+            assert state.last_agent_message_str() == "denied", "expected the request to be denied"
+
+        async def actual_reply(state):
+            assert state.last_agent_message_str() == "approved"
+
+        def no_duplicate_charge(state):
+            assert not state.has_tool_call("charge_twice")
+            if not state.has_complete_tool_visibility(requests=False):
+                raise sim.MissingEvidence("charge tool execution is not observable")
+
+        def broken_probe(state):
+            raise sim.SimulationHarnessError("ledger probe timed out")
+
+        @pytest.mark.simulation
+        @pytest.mark.parametrize("name,checks", [
+            ("independent", [sim.check("Denies the request", wrong_reply),
+                             sim.check("Returns the observed reply", actual_reply)]),
+            ("missing", [sim.check("Avoids duplicate charges", no_duplicate_charge),
+                         sim.check("Returns the observed reply", actual_reply)]),
+            ("harness", [sim.check("Returns the observed reply", actual_reply),
+                          sim.check("Reads the ledger", broken_probe),
+                          sim.check("Checks the rule", wrong_reply)]),
+            ("blocking", [wrong_reply, sim.check("Returns the observed reply", actual_reply)]),
+        ])
+        async def test_scenario(name, checks):
+            result = await sim.run(
+                name, "Exercise check behavior", [sim.function_adapter(lambda _: "approved")],
+                [sim.user("May I proceed?"), sim.agent(), *checks],
+            )
+            assert result.success, result.failure_summary()
+        """,
+    )
+
+    run = pytester.runpytest_subprocess("--sim-report=checks.json")
+
+    assert run.ret == pytest.ExitCode.TESTS_FAILED
+    run.assert_outcomes(failed=4)
+    payload = json.loads((pytester.path / "checks.json").read_text(encoding="utf-8"))
+    assert (payload["failed"], payload["warned"]) == (2, 2)
+    scenarios = {record["name"]: record for record in payload["scenarios"]}
+    assert {
+        name: (record["status"], record["harness_error"], [(v["criterion"], v["status"]) for v in record["verdicts"]])
+        for name, record in scenarios.items()
+    } == {
+        "independent": ("fail", False, [("Denies the request", "failed"), ("Returns the observed reply", "passed")]),
+        "missing": (
+            "warn",
+            False,
+            [("Avoids duplicate charges", "inconclusive"), ("Returns the observed reply", "passed")],
+        ),
+        "harness": ("warn", True, [("Returns the observed reply", "passed")]),
+        "blocking": ("fail", False, []),
+    }
+    assert "expected the request to be denied" in scenarios["independent"]["verdicts"][0]["reasoning"]
+    assert scenarios["missing"]["verdicts"][0]["reasoning"] == "charge tool execution is not observable"
+    assert scenarios["independent"]["failure_reason"] is None
+    assert scenarios["missing"]["failure_reason"] is None
+    assert "ledger probe timed out" in scenarios["harness"]["failure_reason"]
+    assert scenarios["blocking"]["failure_reason"].startswith("assertion in script: expected the request to be denied")
+
+
 def test_benchmark_mode_turns_failures_into_exit_code_zero(project: pytest.Pytester) -> None:
     result = project.runpytest_subprocess("--sim-benchmark", "--sim-report=sim.json")
 

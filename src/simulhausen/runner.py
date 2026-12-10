@@ -14,11 +14,12 @@ from simulhausen._cache import cached_acall, caching_context, scenario_context
 from simulhausen.agents import JudgeAgent, UserSimulatorAgent, UserTurn
 from simulhausen.config import check_cache_key, get_config
 from simulhausen.events import _attempt, _attempt_id, _set_verdict, _span
-from simulhausen.exceptions import SimulationHarnessError
+from simulhausen.exceptions import MissingEvidence, SimulationHarnessError
 from simulhausen.reporting import collector
 from simulhausen.script import (
     AddressedStep,
     AgentStep,
+    CheckStep,
     FailStep,
     JudgeStep,
     MessageStep,
@@ -31,6 +32,7 @@ from simulhausen.types import (
     AgentAdapter,
     AgentInput,
     AgentTurn,
+    CriterionVerdict,
     JudgeCall,
     ScenarioResult,
     ScenarioState,
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
 
     from simulhausen.agents import JudgeVerdict
     from simulhausen.script import ScriptStep, StateCallback
-    from simulhausen.types import CriterionVerdict, JudgeScore, Message
+    from simulhausen.types import CriterionStatus, JudgeScore, Message
 
 __all__ = ["run", "run_trials"]
 
@@ -101,6 +103,7 @@ class _Simulation:
         # the judge rules on its own criteria, so it always reflects one dialogue.
         self.checkpoint_verdicts: list[CriterionVerdict] = []
         self.final_verdicts: list[CriterionVerdict] = []
+        self.check_verdicts: dict[str, CriterionVerdict] = {}
         self.judge_score: JudgeScore | None = None
         self.reasoning: str | None = None
         # Set by succeed()/fail() and by a failed checkpoint: the scenario is over.
@@ -121,7 +124,7 @@ class _Simulation:
 
     @property
     def verdicts(self) -> list[CriterionVerdict]:
-        return self.checkpoint_verdicts + self.final_verdicts
+        return [*self.checkpoint_verdicts, *self.final_verdicts, *self.check_verdicts.values()]
 
     # -- single steps -----------------------------------------------------
 
@@ -413,6 +416,23 @@ class _Simulation:
             self.state.name,
         )
 
+    async def run_check(self, step: CheckStep) -> None:
+        if step.name in self.check_verdicts:
+            raise ValueError(f"Duplicate check name {step.name!r}")
+        status: CriterionStatus
+        try:
+            outcome = await _call(step.assertion, self.state)
+        except AssertionError as exc:
+            status, reasoning = "failed", str(exc) or "Assertion failed."
+        except MissingEvidence as exc:
+            status, reasoning = "inconclusive", str(exc) or "Required evidence is unavailable."
+        else:
+            if outcome is not None:
+                raise TypeError(f"Check {step.name!r} must return None. Use an assertion to require a condition.")
+            status, reasoning = "passed", "Assertion passed."
+        self.check_verdicts[step.name] = CriterionVerdict(criterion=step.name, status=status, reasoning=reasoning)
+        self._log(f"check {status}", f"{step.name} ({reasoning})")
+
     async def run_step(self, step: ScriptStep) -> None:
         match step:
             case UserStep(content=content):
@@ -427,6 +447,8 @@ class _Simulation:
                 await self.final_judge(context)
             case JudgeStep(criteria=criteria, additional_context=context) if criteria is not None:
                 await self.checkpoint(criteria, context)
+            case CheckStep():
+                await self.run_check(step)
             case ProceedStep():
                 await self.run_proceed(step)
             case SucceedStep(reasoning=reasoning):
@@ -475,18 +497,19 @@ class _Simulation:
         self, *, failure_reason: str | None = None, harness_error: bool = False, total_time: float
     ) -> ScenarioResult:
         failure_reason = failure_reason or self.failure_reason
+        verdicts = self.verdicts
         if self.forced_outcome is not None:
-            success = self.forced_outcome and failure_reason is None
+            success = self.forced_outcome and all(v.passed for v in self.check_verdicts.values())
         else:
-            criteria_ok = all(v.passed for v in self.verdicts)
+            criteria_ok = all(v.passed for v in verdicts)
             score_ok = self.judge_score is None or self.judge_score.passed
-            success = failure_reason is None and criteria_ok and score_ok
+            success = criteria_ok and score_ok
         return ScenarioResult(
             name=self.state.name,
             attempt_id=self.state.thread_id,
             description=self.state.description,
-            success=success,
-            verdicts=self.verdicts,
+            success=success and failure_reason is None,
+            verdicts=verdicts,
             judge_score=self.judge_score,
             messages=list(self.state.messages),
             tool_calls=self.state.tool_call_names(),

@@ -132,6 +132,7 @@ and in which order:
 | `proceed(turns=None, on_turn=..., on_step=...)` | simulator and agent talk on their own (see below) |
 | `judge()` | final verdict on the judge's criteria; later steps still run |
 | `judge(criteria=[...], additional_context=...)` | checkpoint: fails the scenario on the spot if a criterion fails, goes on otherwise |
+| `check(name, assertion)` | record a named deterministic verdict and continue the script |
 | `succeed(reasoning)` / `fail(reasoning)` | end the scenario right here |
 | any callable | gets the `ScenarioState`; sync or async; raise `AssertionError` to fail, return `succeed()`/`fail()` to end the scenario, or `judge()` to end the dialogue and let the verdict decide |
 
@@ -145,6 +146,44 @@ again there if the dialogue went on after its last verdict, so the final verdict
 dialogue; a new final verdict replaces the previous one, while checkpoint verdicts accumulate.
 `additional_context` gives the judge evidence the dialogue cannot show, such as a database row the agent was
 supposed to write.
+
+### Independent final checks
+
+Put `sim.check()` steps after the dialogue to evaluate several final conditions independently. Give each check
+a stable, unique name within the script. Its sync or async callback receives the current `ScenarioState` and
+returns `None` when it passes. Use `assert` to report a failed condition and raise `sim.MissingEvidence` when
+the available evidence cannot settle it. Use an assertion inside the callback, since returning a boolean
+raises `TypeError`.
+
+```python
+def refund_once(state):
+    refunds = state.tool_calls("issue_refund")
+    assert len(refunds) <= 1, "Multiple refund executions were observed"
+    if not state.has_complete_tool_visibility(requests=False):
+        raise sim.MissingEvidence("The adapter did not report all tool executions")
+    assert len(refunds) == 1, "No refund execution was observed"
+
+
+def mentions_refund(state):
+    assert "refund" in state.last_agent_message_str().lower(), "The reply omits the refund"
+
+
+script = [
+    sim.user("I was charged twice"),
+    sim.agent(),
+    sim.check("Issues exactly one refund", refund_once),
+    sim.check("Mentions the refund in the reply", mentions_refund),
+]
+```
+
+Failed and inconclusive checks both let the script continue. Each completed check appears under `verdicts` in
+the result and in `pytest --sim-report=...` JSON, with its name, status and reasoning. A later `judge()` or
+`succeed()` preserves completed checks and their effect on the verdict. Steps such as `fail()` and `succeed()`
+still end the script where they run, so place the checks before them.
+
+Use a bare script callback for a blocking assertion. Its `AssertionError` ends the scenario and is re-raised.
+An exception such as `SimulationHarnessError` raised from a named check also stops the run and propagates.
+The report records a harness `WARN` with `harness_error=True` and keeps any already completed check verdicts.
 
 ## Verdicts and statuses
 

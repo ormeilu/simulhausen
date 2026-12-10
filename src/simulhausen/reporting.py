@@ -14,7 +14,14 @@ from uuid import UUID
 
 from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
 from simulhausen._report_locale import ReportMessages
-from simulhausen._snapshot_report import snapshot_details, snapshot_title
+from simulhausen._snapshot_report import (
+    snapshot_details,
+    snapshot_diagnosis,
+    snapshot_stage,
+    snapshot_timeline,
+    snapshot_title,
+)
+from simulhausen._timing_report import target_timing_lines
 from simulhausen.config import get_config
 from simulhausen.types import (
     CriterionVerdict,
@@ -22,6 +29,7 @@ from simulhausen.types import (
     JudgeScore,
     ScenarioResult,
     ScenarioStatus,
+    TargetCallTiming,
     TrialsResult,
     Usage,
     _SnapshotReport,
@@ -559,11 +567,11 @@ def _comment_job(budget: CommentBudget, msg: ReportMessages) -> str:
     return budget.take("\n" + msg("CI job: {url}", url=url) + "\n") if url else ""
 
 
-def _comment_id(value: str) -> str:
+def _comment_id(value: str, *, max_chars: int = 80) -> str:
     """Bound each user-controlled identifier, including node IDs with pytest parameter values."""
     text = " ".join(value.split())
-    if len(text) > 80:
-        text = text[:79] + "…"
+    if len(text) > max_chars:
+        text = text[: max_chars - 1] + "…"
     return f"<code>{_comment_text(text)}</code>"
 
 
@@ -650,7 +658,6 @@ def _render_comment(
         warned=counts[ScenarioStatus.WARN],
     )
     totals = budget.take(f"\n{totals}\n")
-    job = _comment_job(budget, msg)
     comparison_summary = comparison._comment_summary(budget, msg) if comparison is not None else ""
     details: list[str] = []
     if gate is not None:
@@ -686,6 +693,7 @@ def _render_comment(
     else:
         affected = {key: attempt.status.value.upper() for key, attempt in attempts.items()}
     rows = []
+    has_diagnosis = False
     for index, ((test_id, name), reason) in enumerate(list(affected.items())[:MAX_COMMENT_CASES], 1):
         # A pytest parameter ID can contain the raw prompt or arguments supplied to the test.
         public_id = test_id.partition("[")[0] if test_id else None
@@ -709,10 +717,21 @@ def _render_comment(
             if attempt
             else ("",)
         )
-        rows.append(tuple(f"- {reason}: {case_id}{reference}" for reference in attempt_ref))
+        variants = tuple(f"- {reason}: {case_id}{reference}" for reference in attempt_ref)
+        if not anonymous and attempt and attempt.status is ScenarioStatus.FAIL and (story := attempt._snapshot_report):
+            for check in story.checks:
+                if diagnosis := snapshot_diagnosis(check, msg):
+                    lead = f"- **{_comment_text(diagnosis)}**"
+                    variants = (*(f"{lead} · {case_id}{ref}" for ref in attempt_ref), lead, *variants)
+                    has_diagnosis = True
+                    break
+        rows.append(variants)
+    job = "" if has_diagnosis else _comment_job(budget, msg)
     case_details = budget.take_cases(
         rows, total=len(affected), omitted=lambda count: msg("{count} additional cases in the full report", count=count)
     )
+    if has_diagnosis:
+        job = _comment_job(budget, msg)
     comparison_details = (
         comparison._comment_details(budget, msg, anonymous=anonymous, artifact_dirs=artifact_dirs)
         if comparison is not None and comparison_summary
@@ -721,6 +740,8 @@ def _render_comment(
     gate_info = ""
     for detail in details:
         gate_info += budget.take(("" if gate_info else "\n") + detail + "\n")
+    if has_diagnosis:
+        return heading + case_details + totals + gate_info + comparison_summary + comparison_details + job
     return heading + gate_info + totals + case_details + comparison_summary + comparison_details + job
 
 
@@ -729,6 +750,7 @@ def to_markdown(
     *,
     gate: GateDecision | None = None,
     export_policy: EvidenceExportPolicy | None = None,
+    comparison: ReportDiff | None = None,
     locale: str = "en",
 ) -> str:
     """Markdown for a pull/merge request comment (GitHub and GitLab flavours).
@@ -740,11 +762,16 @@ def to_markdown(
     if redactor is not None:
         redactor.observe(_report_payload(records, evidence=True, gate=gate))
         _observe_snapshot_reports(records, redactor)
-    return _render_markdown(records, gate=gate, redactor=redactor, locale=locale)
+    return _render_markdown(records, gate=gate, redactor=redactor, locale=locale, comparison=comparison)
 
 
 def _render_markdown(
-    records: list[ScenarioRecord], *, gate: GateDecision | None, redactor: _Redactor | None, locale: str
+    records: list[ScenarioRecord],
+    *,
+    gate: GateDecision | None,
+    redactor: _Redactor | None,
+    locale: str,
+    comparison: ReportDiff | None = None,
 ) -> str:
     msg = ReportMessages(locale)
     redact = redactor.text if redactor is not None else str
@@ -774,6 +801,8 @@ def _render_markdown(
             "</details>",
             "",
         ]
+    if comparison is not None:
+        lines.extend(comparison.latency_markdown(msg, anonymous=redactor is not None))
     if job_url := _ci_job_url():
         lines += [msg("CI job: {url}", url=job_url), ""]
 
@@ -821,19 +850,34 @@ def _render_markdown(
             mark = _MD_MARK["passed" if score.passed else "failed"]
             lines += [f"**{msg('Judge score')}:** {mark} {score_display}{score_reason}", ""]
         if result.verdicts:
-            lines.append(f"**{msg('Criteria')}:**")
+            criteria_lines: list[str] = []
+            snapshot_lines: list[str] = []
+            stages: list[tuple[int, str]] = []
             snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
             for index, verdict in enumerate(result.verdicts, 1):
                 mark = _MD_MARK[verdict.status]
                 if (snapshot := snapshots.get(index)) is not None:
                     title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
                     where = " " + msg("(script[{step}])", step=snapshot.step) if snapshot.step is not None else ""
-                    lines.append(f"- {mark} {title}{where}")
-                    lines.extend(snapshot_details(snapshot, verdict.passed, msg, markdown=True, redactor=redactor))
+                    check_lines = criteria_lines
+                    if (
+                        redactor is None
+                        and snapshot.capture_step is not None
+                        and (stage := snapshot_stage(snapshot, verdict.status, msg))
+                    ):
+                        stages.append((snapshot.capture_step, f"- {mark} {stage}"))
+                        check_lines = snapshot_lines
+                    check_lines.append(f"- {mark} {title}{where}")
+                    check_lines.extend(
+                        snapshot_details(snapshot, verdict.passed, msg, markdown=True, redactor=redactor)
+                    )
                 else:
                     criterion = _inline_text(redact(verdict.criterion))
                     explanation = _inline_text(reasoning(verdict.reasoning))
-                    lines.append(f"- {mark} {criterion}: _{explanation}_")
+                    criteria_lines.append(f"- {mark} {criterion}: _{explanation}_")
+            if criteria_lines:
+                lines += [f"**{msg('Criteria')}:**", *criteria_lines]
+            lines += snapshot_timeline(stages, snapshot_lines, msg, heading=f"**{msg('What happened')}**")
         if result.tool_calls:
             lines += [
                 "",
@@ -841,6 +885,9 @@ def _render_markdown(
             ]
         if result.usage:
             lines += ["", f"**{msg('Agent usage')}:** {_usage_text(result.usage, msg)}"]
+        lines.extend(
+            target_timing_lines(result.target_calls, msg, redact=redact, replayed=result.target_calls_replayed)
+        )
         if history := _chat_history(result.messages, redact=redact, dialogue=dialogue):
             ticks = max((len(run) for run in re.findall(r"`{3,}", history)), default=2)
             fence = "`" * (ticks + 1)
@@ -1036,6 +1083,15 @@ def serialize_records(
             "verdicts": [verdict.model_dump(mode="json") for verdict in record.result.verdicts],
             "messages": [dict(message) for message in record.result.messages],
         }
+        | (
+            {
+                "target_calls": [call.model_dump(mode="json") for call in record.result.target_calls],
+                "target_measurement_id": record.result.target_measurement_id,
+            }
+            if record.result.target_calls
+            else {}
+        )
+        | ({"target_calls_replayed": True} if record.result.target_calls_replayed else {})
         | ({"attempt_id": record.result.attempt_id} if record.result.attempt_id is not None else {})
         | ({"artifact_dir": record.result.artifact_dir} if record.result.artifact_dir is not None else {})
         | ({"provenance": record.provenance} if record.provenance else {})
@@ -1081,6 +1137,9 @@ def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
                     tool_calls=[str(name) for name in item.get("tool_calls") or []],
                     total_time=float(item.get("total_time") or 0.0),
                     agent_time=float(item.get("agent_time") or 0.0),
+                    target_calls=[TargetCallTiming.model_validate(call) for call in item.get("target_calls", [])],
+                    target_measurement_id=_optional_str(item.get("target_measurement_id")),
+                    target_calls_replayed=item.get("target_calls_replayed") is True,
                     judge_time=float(item.get("judge_time") or 0.0),
                     simulator_time=float(item.get("simulator_time") or 0.0),
                     judge_calls=[JudgeCall.from_dict(call) for call in item.get("judge_calls") or []],

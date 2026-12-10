@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
+from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
 from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
@@ -24,7 +25,7 @@ from simulhausen.reporting import _comment_attempt, _comment_id, _comment_job, _
 from simulhausen.types import Usage
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
 
 __all__ = ["DIFF_MARKER", "ReportDiff", "ScenarioDelta", "ScenarioSide", "diff_reports", "load_report"]
@@ -150,6 +151,61 @@ class ScenarioSide:
                 self.failure_reason = str(scenario["failure_reason"])
 
 
+@dataclass(frozen=True)
+class _ReplyLatencySide:
+    replies: int
+    median_ns: int | float | None
+
+    def label(self, msg: ReportMessages) -> str:
+        if self.median_ns is None:
+            return msg("no completed replies")
+        return msg("{median} (n={count})", median=_latency_time(self.median_ns, msg), count=self.replies)
+
+
+@dataclass(frozen=True)
+class _ReplyLatency:
+    participant: str
+    base: _ReplyLatencySide | None
+    head: _ReplyLatencySide | None
+
+    @property
+    def delta_ns(self) -> int | float | None:
+        old = self.base.median_ns if self.base else None
+        new = self.head.median_ns if self.head else None
+        return new - old if old is not None and new is not None else None
+
+    @property
+    def delta_percent(self) -> float | None:
+        old = self.base.median_ns if self.base else None
+        change = self.delta_ns
+        return change / old * 100 if old and change is not None else None
+
+    def label(self, msg: ReportMessages) -> str:
+        before = self.base.label(msg) if self.base else msg("unmeasured")
+        after = self.head.label(msg) if self.head else msg("unmeasured")
+        comparison = f"{before} → {after}"
+        if (change := self.delta_ns) is None:
+            return comparison
+        difference = _latency_time(change, msg, signed=True)
+        if (percent := self.delta_percent) is not None:
+            difference = msg("{change}, {percent:+.1f}%", change=difference, percent=percent)
+        detail = f"{comparison} ({difference})"
+        if change > 0:
+            return msg("{detail} · slower", detail=detail)
+        if change < 0:
+            return msg("{detail} · faster", detail=detail)
+        return msg("{detail} · unchanged", detail=detail)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "delta_ns": self.delta_ns, "delta_percent": self.delta_percent}
+
+
+def _latency_time(nanoseconds: int | float, msg: ReportMessages, *, signed: bool = False) -> str:
+    milliseconds = nanoseconds / 1_000_000
+    spec = "+,.3f" if signed else ",.3f"
+    return msg("{value} ms", value=msg.number(milliseconds, spec))
+
+
 @dataclass
 class ScenarioDelta:
     """One scenario across the two reports."""
@@ -167,6 +223,8 @@ class ScenarioDelta:
     head_gate: str | None = None
     gate_reason: str | None = None
     artifact_dir: str | None = None
+    target_latency: list[_ReplyLatency] = field(default_factory=list)
+    shared_target_measurements: int = 0
 
     @property
     def change(self) -> str:
@@ -243,9 +301,19 @@ class _Case:
     attempt_priority: int = -1
     gate_status: str | None = None
     gate_reason: str | None = None
+    target_measurements: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    unidentified_target_measurements: dict[str, list[int]] = field(default_factory=dict)
 
     def add(self, attempt: Mapping[str, Any]) -> None:
         self.side.add(attempt)
+        if attempt.get("target_calls_replayed") is not True:
+            samples = _target_samples(attempt.get("target_calls"))
+            measurement = _string(attempt.get("target_measurement_id"))
+            if measurement is None:
+                _extend_target_samples(self.unidentified_target_measurements, samples)
+            elif measurement != "[omitted]" and not self.target_measurements.get(measurement):
+                # Count a recorded target execution at most once per side.
+                self.target_measurements[measurement] = samples
         provenance = attempt.get("provenance")
         self.provenance.append(provenance if isinstance(provenance, dict) else {})
         priority = _ATTEMPT_PRIORITY.get(_attempt_status(attempt), _ATTEMPT_PRIORITY["fail"])
@@ -267,6 +335,56 @@ def _string(value: object) -> str | None:
 
 def _objects(value: object) -> list[dict[str, Any]]:
     return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _target_samples(calls: object) -> dict[str, list[int]]:
+    samples: dict[str, list[int]] = {}
+    for call in _objects(calls):
+        participant = _string(call.get("participant"))
+        elapsed = call.get("elapsed_ns")
+        outcome = call.get("outcome")
+        # A filtered participant name cannot identify the same target across reports.
+        if (
+            not participant
+            or participant == "[omitted]"
+            or outcome not in ("reply", "error")
+            or type(elapsed) is not int
+        ):
+            continue
+        if not 0 <= elapsed <= 2**63 - 1:
+            continue
+        replies = samples.setdefault(participant, [])
+        if outcome == "reply":
+            replies.append(elapsed)
+    return samples
+
+
+def _extend_target_samples(target: dict[str, list[int]], source: Mapping[str, list[int]]) -> None:
+    for participant, samples in source.items():
+        target.setdefault(participant, []).extend(samples)
+
+
+def _target_latency(base: _Case | None, head: _Case | None) -> tuple[list[_ReplyLatency], int]:
+    if base is None or head is None:
+        return [], 0
+    shared = base.target_measurements.keys() & head.target_measurements.keys()
+
+    def measure(case: _Case) -> dict[str, _ReplyLatencySide]:
+        samples = {participant: list(values) for participant, values in case.unidentified_target_measurements.items()}
+        for measurement, values in case.target_measurements.items():
+            if measurement not in shared:
+                _extend_target_samples(samples, values)
+        return {
+            participant: _ReplyLatencySide(len(values), median(values) if values else None)
+            for participant, values in samples.items()
+        }
+
+    old, new = measure(base), measure(head)
+    changes = [
+        _ReplyLatency(participant, old.get(participant), new.get(participant))
+        for participant in sorted(old.keys() | new.keys())
+    ]
+    return changes, len(shared)
 
 
 def _gate(report: Mapping[str, Any]) -> dict[str, Any]:
@@ -433,6 +551,30 @@ class ReportDiff:
         incomplete = sum("unknown" in delta.basis.values() for delta in self.deltas)
         return msg("Unknown provenance for {count} matched case(s).", count=incomplete) if incomplete else None
 
+    def _latency_rows(
+        self,
+        msg: ReportMessages,
+        *,
+        encode: Callable[[str], str],
+        anonymous: bool = False,
+        compact_order: list[ScenarioDelta] | None = None,
+    ) -> Iterator[str]:
+        order = self.deltas if compact_order is None else compact_order
+        for case_index, delta in enumerate(order, 1):
+            if delta.base is None or delta.head is None:
+                continue
+            case = msg("Case {index}", index=case_index) if anonymous else encode(delta._display_name())
+            for index, change in enumerate(delta.target_latency, 1):
+                target = msg("Target {index}", index=index) if anonymous else encode(change.participant)
+                yield msg("{case} / {target}: {comparison}", case=case, target=target, comparison=change.label(msg))
+            if delta.shared_target_measurements:
+                detail = msg("Shared measurements excluded: {count}", count=delta.shared_target_measurements)
+                if not delta.target_latency:
+                    detail = msg("unmeasured ({reason})", reason=detail)
+                yield msg("{case}: {comparison}", case=case, comparison=detail)
+            elif compact_order is None and not delta.target_latency:
+                yield msg("{case}: {comparison}", case=case, comparison=msg("unmeasured"))
+
     def _comment_summary(self, budget: CommentBudget, msg: ReportMessages) -> str:
         heading = "### " + msg("Compared with baseline")
         short = msg(
@@ -468,14 +610,29 @@ class ReportDiff:
             note = f". {basis}." if basis else ""
             case = f"- {msg.text(delta.outcome)}: {identifier} · {delta._result_label(msg)}"
             rows.append(tuple(f"{case}{reference}{note}" for reference in attempt))
+        ordered = [*deltas, *(delta for delta in self.deltas if delta.outcome == "Unchanged")]
+        measurements = list(self._latency_rows(msg, encode=_comment_id, anonymous=anonymous, compact_order=ordered))
+        short_measurements = self._latency_rows(
+            msg, encode=lambda value: _comment_id(value, max_chars=24), anonymous=anonymous, compact_order=ordered
+        )
+        latency = budget.take_cases(
+            [
+                tuple("- " + msg("Median reply latency: {comparison}", comparison=row) for row in variants)
+                for variants in zip(measurements[:MAX_COMMENT_CASES], short_measurements, strict=False)
+            ],
+            total=len(measurements),
+            omitted=lambda count: msg("{count} additional reply latency rows in the full comparison", count=count),
+        )
         details = budget.take_cases(
             rows,
             total=len(deltas),
             omitted=lambda count: msg("{count} additional cases in the full comparison", count=count),
         )
+        if not measurements and any(delta.base is not None and delta.head is not None for delta in self.deltas):
+            latency = budget.take("\n" + msg("Reply latency was not measured.") + "\n")
         summary = self._basis_summary(msg)
         provenance = budget.take(summary + "\n") if summary else ""
-        return provenance + details
+        return provenance + details + latency
 
     def to_comment(self, *, locale: str = "en", max_bytes: int | None = None) -> str:
         """UTF-8 bounded comparison with case identifiers, outcomes and a CI job link."""
@@ -486,8 +643,8 @@ class ReportDiff:
         gate = budget.take(gate_lines[0] + "\n") if gate_lines else ""
         summary = self._comment_summary(budget, msg)
         job = _comment_job(budget, msg)
-        reasons = "".join(budget.take(_comment_text(reason) + "\n") for reason in gate_lines[1:])
         details = self._comment_details(budget, msg) if summary else ""
+        reasons = "".join(budget.take(_comment_text(reason) + "\n") for reason in gate_lines[1:])
         return marker + gate + reasons + summary + details + job
 
     def to_dict(self) -> dict[str, Any]:
@@ -539,13 +696,15 @@ class ReportDiff:
                     "gate_reason": delta.gate_reason,
                     "base": side(delta.base),
                     "head": side(delta.head),
+                    "target_latency": [change.to_dict() for change in delta.target_latency],
+                    "shared_target_measurements": delta.shared_target_measurements,
                 }
                 for delta in self.deltas
             ],
         }
 
     def to_text(self, *, locale: str = "en") -> str:
-        """Summary and changed cases for the report diff terminal command."""
+        """Quality outcomes and target reply latency for the report diff terminal command."""
         msg = ReportMessages(locale)
         lines = [self._summary(msg)]
         for delta in self.deltas:
@@ -553,6 +712,8 @@ class ReportDiff:
                 basis = delta._basis_note(msg)
                 note = f". {basis}." if basis else ""
                 lines.append(f"  {msg.text(delta.outcome)}: {delta._display_name()}: {delta._result_label(msg)}{note}")
+        if latency := list(self._latency_rows(msg, encode=lambda value: " ".join(value.split()))):
+            lines += ["", msg("Median target reply latency"), *(f"  {row}" for row in latency)]
         return "\n".join(lines)
 
     def to_markdown(self, *, locale: str = "en") -> str:
@@ -608,7 +769,14 @@ class ReportDiff:
                 f"{msg.number(after - before, '+,.0f')} |"
             )
         lines += ["", msg("{count} scenario(s) unchanged.", count=quiet), ""]
+        lines.extend(self.latency_markdown(msg))
         return "\n".join(lines)
+
+    def latency_markdown(self, msg: ReportMessages, *, anonymous: bool = False) -> list[str]:
+        rows = list(self._latency_rows(msg, encode=_comment_text, anonymous=anonymous))
+        if not rows:
+            return []
+        return ["### " + msg("Median target reply latency"), "", *(f"- {row}" for row in rows), ""]
 
 
 def _md(text: str) -> str:
@@ -636,6 +804,7 @@ def diff_reports(base: Mapping[str, Any], head: Mapping[str, Any], *, tolerance:
         base_case, head_case = base_cases.get(key), head_cases.get(key)
         case = head_cases[key] if head_case is not None else base_cases[key]
         base_side, head_side = base_case.side if base_case else None, head_case.side if head_case else None
+        latency, shared_measurements = _target_latency(base_case, head_case)
         deltas.append(
             ScenarioDelta(
                 name=case.name,
@@ -651,6 +820,8 @@ def diff_reports(base: Mapping[str, Any], head: Mapping[str, Any], *, tolerance:
                 head_gate=head_case.gate_status if head_case else None,
                 gate_reason=head_case.gate_reason if head_case else None,
                 artifact_dir=head_case.artifact_dir if head_case else None,
+                target_latency=latency,
+                shared_target_measurements=shared_measurements,
             )
         )
     base_gate, head_gate = _gate(base), _gate(head)

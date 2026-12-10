@@ -323,7 +323,12 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             redactor.observe(_report_payload(records, evidence=True, gate=gate, suite=published))
             _observe_snapshot_reports(records, redactor)
             renderers = (
-                ("--sim-report-md", lambda: _render_markdown(records, gate=gate, redactor=redactor, locale=locale)),
+                (
+                    "--sim-report-md",
+                    lambda: _render_markdown(
+                        records, gate=gate, redactor=redactor, locale=locale, comparison=comparison
+                    ),
+                ),
                 (
                     "--sim-report-comment",
                     lambda: _render_comment(
@@ -360,7 +365,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             "--sim-report",
             lambda records: to_json(records, evidence=evidence, gate=gate, suite=published),
         ),
-        ("--sim-report-md", lambda records: to_markdown(records, gate=gate, locale=locale)),
+        ("--sim-report-md", lambda records: to_markdown(records, gate=gate, locale=locale, comparison=comparison)),
         (
             "--sim-report-comment",
             lambda records: to_comment(records, gate=gate, comparison=comparison, locale=locale, max_bytes=max_bytes),

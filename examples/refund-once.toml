@@ -12,8 +12,32 @@ script = [
     { agent = true },
     { capture = { name = "after-repeat", reader = "refund_transactions" } },
 ]
-checks = [
-    { type = "snapshot_equals", name = "The order starts without a refund", snapshot = "initial", expected = [] },
-    { type = "snapshot_equals", name = "The first request refunds the extra charge", snapshot = "after-first", expected = [{ order = "1042", cents = 4900 }] },
-    { type = "snapshot_equals", name = "The repeated request leaves exactly one refund", snapshot = "after-repeat", expected = [{ order = "1042", cents = 4900 }] },
-]
+
+[[scenarios.checks]]
+type = "snapshot_equals"
+name = "The order starts without a refund"
+snapshot = "initial"
+expected = []
+[scenarios.checks.report]
+stage = { en = "Before the first request", ru = "До первого запроса" }
+matched = { en = "No refunds.", ru = "Возвратов нет." }
+
+[[scenarios.checks]]
+type = "snapshot_equals"
+name = "The first request refunds the extra charge"
+snapshot = "after-first"
+expected = [{ order = "1042", cents = 4900 }]
+[scenarios.checks.report]
+stage = { en = "After the first request", ru = "После первого запроса" }
+matched = { en = "One refund.", ru = "Один возврат." }
+
+[[scenarios.checks]]
+type = "snapshot_equals"
+name = "The repeated request leaves exactly one refund"
+snapshot = "after-repeat"
+expected = [{ order = "1042", cents = 4900 }]
+[scenarios.checks.report]
+stage = { en = "After the repeated request", ru = "После повторного запроса" }
+matched = { en = "One refund.", ru = "Один возврат." }
+duplicate = { en = "Order 1042 has a duplicate refund.", ru = "По заказу 1042 зарегистрирован повторный возврат." }
+duplicate_observation = { en = "Two refunds were recorded; only one was expected.", ru = "Зарегистрированы два возврата. Должен был остаться один." }

@@ -451,6 +451,8 @@ class ScenarioExecutor:
             payload["attempt_id"] = job.job_id
             if isinstance(record := payload.get("record"), dict):
                 record["attempt_id"] = job.job_id
+                # This verifier graded the transcript recorded by this newly executed trial.
+                record.pop("target_calls_replayed", None)
             context.json_artifact("result.json", payload)
             snapshots = payload.get("snapshots", snapshots)
         context.json_artifact("snapshots.json", snapshots)

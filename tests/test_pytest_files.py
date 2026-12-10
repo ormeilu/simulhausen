@@ -102,7 +102,8 @@ def test_baseline_note_survives_a_failed_pytest_gate(refund: pytest.Pytester, mo
     assert "PASS → FAIL" in text
     assert f"<code>{attempt['attempt_id']}</code>" in text
     assert "CI job: https://gitlab.example/jobs/42" in text
-    assert "1042" not in text
+    assert "Order 1042 has a duplicate refund." in text
+    assert "cents=4900" not in text
     assert "observed" not in text
 
 

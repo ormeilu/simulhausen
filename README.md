@@ -814,6 +814,24 @@ On GitHub Actions, keep the report of the default branch as an artifact or in a 
 - run: uv run simulhausen report diff reports/main.json reports/pr.json --md reports/diff.md --fail-on-regression
 ```
 
+### Target response time
+
+Each real target adapter call is timed from dispatch to its complete response with a monotonic
+clock. The interval includes the target's own tools, model calls, and transport. Simulator,
+world setup, scoring, and time between requests are outside it. A scripted reply has no timing.
+An interrupted or failed call records its elapsed time separately from successful replies.
+
+The detailed report shows each request in milliseconds. In JSON, `scenarios[].target_calls`
+preserves the call order, participant, outcome and integer `elapsed_ns`. A saved Harbor
+transcript keeps the original measurements on regrade. A standalone regrade marks them as
+replayed and contributes no new latency samples to a comparison.
+
+Use `simulhausen report diff baseline.json current.json` or `pytest --sim-report-baseline`
+to compare median reply time for each matched scenario and agent, including when quality
+is unchanged. Compare the reply counts as well as the change in time. A timing difference
+alone does not change the quality gate. Old reports without per-call samples provide no
+latency baseline.
+
 ### Reports in pull requests
 
 Detailed reports show a short result for matching snapshots. When a snapshot differs, the report
@@ -995,6 +1013,14 @@ data from the test service or database. Each capture has its own unique name and
 `snapshot_equals` check compares it against the declared JSON value, with array order preserved. Missing
 evidence or a failed reader produces WARN. The snapshots travel in `transcript.json` and remain gradeable
 after the target is gone. Capture only the projection you intend to retain in the report.
+
+A snapshot check can include a `report` table. Use `stage` to describe when the snapshot was taken
+and `matched` to describe what it showed when the check passed. Use `duplicate` to explain the failure
+when the observed array has exactly one extra copy of an expected item and otherwise matches.
+Use `duplicate_observation` for the corresponding entry in the detailed timeline.
+Each field accepts literal text or a table with `en` and `ru` values. If a translation is missing, the report
+uses the corresponding generic wording in the selected language. The judge still compares the recorded JSON
+with `expected`.
 
 ### Registered worlds, background jobs and participants
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from simulhausen._comment_budget import comment_max_bytes
-from simulhausen._report_locale import ReportMessages
+from simulhausen._report_locale import REPORT_LOCALES, ReportMessages
 from simulhausen.reporting import REPORT_MARKER
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -54,6 +54,23 @@ def _case_blocks(lines: list[str]) -> list[_Case]:
             if len(opened) == 1 and (m := _CASE.match(title)) and title.endswith("</summary>"):
                 cases.append(_Case(start, i + 1, m[1], title[len("<summary>") : -len("</summary>")]))
     return cases if not opened and not fence else []
+
+
+def _timeline_excerpt(lines: list[str], case: _Case, headings: set[str]) -> str:
+    """Keep the visible stages when the folded evidence for this case is too large."""
+    for index in range(case.start + 2, case.end):
+        line = lines[index].rstrip("\r\n")
+        if _FENCE.match(line):
+            break
+        if line not in headings:
+            continue
+        first = index + 2
+        stop = first
+        while stop < case.end and lines[stop].startswith(("- ✅ ", "- ❌ ", "- ⚠️ ")):
+            stop += 1
+        if stop > first:
+            return "".join([*lines[case.start : case.start + 2], "\n", *lines[index:stop]]) + "\n</details>\n\n"
+    return ""
 
 
 def _without_dialogue(lines: list[str], case: _Case) -> str:
@@ -136,10 +153,15 @@ def fit_report(body: str, *, max_bytes: int | None = None, full_report_url: str 
     # Give every failure a title and then its checks before spending space on any dialogue.
     nonpassing = [case for case in cases if case.status != "✅ PASS"]
     selected = [""] * len(nonpassing)
-    for level in ("title", "checks", "full"):
+    headings = {f"**{ReportMessages(language)('What happened')}**" for language in REPORT_LOCALES}
+    for level in ("title", "timeline", "checks", "full"):
         for i, case in enumerate(nonpassing):
             if level == "title":
                 candidate = "- " + case.title + "\n\n"
+            elif level == "timeline":
+                candidate = _timeline_excerpt(lines, case, headings)
+                if not candidate:
+                    continue
             elif level == "checks":
                 candidate = _without_dialogue(lines, case) or "".join(lines[case.start : case.end]).rstrip() + "\n\n"
             else:

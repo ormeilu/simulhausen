@@ -25,7 +25,13 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from simulhausen import __version__
 from simulhausen._report_locale import ReportMessages
-from simulhausen._snapshot_report import failure_summary, snapshot_details, snapshot_title
+from simulhausen._snapshot_report import (
+    failure_summary,
+    snapshot_details,
+    snapshot_stage,
+    snapshot_timeline,
+    snapshot_title,
+)
 from simulhausen.agents import JudgeAgent
 from simulhausen.events import _attempt, _set_verdict, _span
 from simulhausen.exceptions import SimulationHarnessError
@@ -236,17 +242,33 @@ def _judgement_markdown(
         summary = msg("{score}/10, threshold {threshold}", score=score.raw_score, threshold=score.threshold)
         lines += ["### " + msg("Judge score"), "", f"{mark} {summary}: {reason}", ""]
     if checks:
-        lines.append("### " + msg("Checks"))
+        check_lines: list[str] = []
+        snapshot_lines: list[str] = []
+        stages: list[tuple[int, str]] = []
         snapshots = {check.number: check for check in result._snapshot_report.checks} if result._snapshot_report else {}
         for check in checks:
             where = " " + msg("(script[{step}])", step=check.step) if check.step is not None else ""
+            mark = _MARK[check.status]
             if (snapshot := snapshots.get(check.number)) is not None:
                 title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
-                lines.append(f"- {_MARK[check.status]} {check.number}. {title}{where}")
-                lines.extend(snapshot_details(snapshot, check.passed is True, msg, markdown=True, redactor=redactor))
+                target = check_lines
+                if (
+                    redactor is None
+                    and snapshot.capture_step is not None
+                    and (stage := snapshot_stage(snapshot, check.status, msg))
+                ):
+                    stages.append((snapshot.capture_step, f"- {mark} {stage}"))
+                    target = snapshot_lines
+                target.append(f"- {mark} {check.number}. {title}{where}")
+                target.extend(snapshot_details(snapshot, check.passed is True, msg, markdown=True, redactor=redactor))
                 continue
             reasoning = f": {redact_reasoning(check.reasoning)}" if check.reasoning else ""
-            lines.append(f"- {_MARK[check.status]} {check.number}. {redact(check.label)}{where}{reasoning}")
+            check_lines.append(f"- {mark} {check.number}. {redact(check.label)}{where}{reasoning}")
+        if check_lines:
+            lines += ["### " + msg("Checks"), *check_lines]
+        lines += snapshot_timeline(stages, snapshot_lines, msg, heading="### " + msg("What happened"))
+    if result.target_calls_replayed:
+        lines += [msg("Response times come from the original recording."), ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -353,7 +375,8 @@ def _checks(
                 passed, provider, reasoning = result.passed, result.provider, result.reasoning
             elif isinstance(check, SnapshotEqualsCheck):
                 snapshot = check.snapshot
-                value = snapshots[snapshot].value
+                captured = snapshots[snapshot]
+                value = captured.value
                 actual = json.dumps(value, sort_keys=True)
                 passed = actual == json.dumps(check.expected, sort_keys=True)
                 label += f" (observed {actual})"
@@ -365,6 +388,8 @@ def _checks(
                         step=step,
                         expected=check.expected,
                         observed=value,
+                        report=check.report,
+                        capture_step=captured.step,
                     )
                 )
             else:
@@ -495,6 +520,8 @@ def _conclude(
         harness_error=harness is not None and not certain_failure,
         total_time=played + judge_time,
         agent_time=transcript.agent_time if transcript else 0.0,
+        target_calls=list(transcript.target_calls) if transcript else [],
+        target_measurement_id=transcript.thread_id if transcript and transcript.target_calls else None,
         _snapshot_report=snapshot_report,
     )
     _set_verdict(result.status)
@@ -521,7 +548,9 @@ async def judge_transcript(
     :data:`simulhausen.collector`.
     """
     with _attempt("judge", events_dir, source_id=transcript.thread_id):
-        return await _grade_transcript(spec, transcript, model=model, judge=judge)
+        judgement = await _grade_transcript(spec, transcript, model=model, judge=judge)
+        judgement.result.target_calls_replayed = bool(transcript.target_calls)
+        return judgement
 
 
 async def _grade_transcript(

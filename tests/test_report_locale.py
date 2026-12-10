@@ -4,7 +4,7 @@ from string import Formatter
 
 import pytest
 
-from simulhausen import _comment_budget, _snapshot_report, cli, diff, report_fit, reporting
+from simulhausen import _comment_budget, _snapshot_report, _timing_report, cli, diff, report_fit, reporting
 from simulhausen._report_locale import _RUSSIAN, ReportMessages
 from simulhausen.harbor import judge, transcript
 
@@ -37,7 +37,17 @@ def test_catalog_covers_report_messages_and_keeps_interpolation_fields() -> None
             "Extra duplicate item at {path}: {observed}.",
         }
     )
-    for module in (reporting, diff, judge, transcript, report_fit, _comment_budget, _snapshot_report, cli):
+    for module in (
+        reporting,
+        diff,
+        judge,
+        transcript,
+        report_fit,
+        _comment_budget,
+        _snapshot_report,
+        _timing_report,
+        cli,
+    ):
         source = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
         messages.update(
             node.args[0].value

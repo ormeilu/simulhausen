@@ -140,3 +140,12 @@ def test_other_failures_get_their_checks_before_long_dialogues() -> None:
     note = fit_report(raw, max_bytes=1100)
     assert "Duplicate refund" in note and "Balance differs" in note
     assert len(note.encode()) <= 1100
+
+
+def test_large_folded_snapshot_diff_keeps_visible_timeline() -> None:
+    stages = "**Ход сценария**\n\n- ✅ До запроса — Возвратов нет.\n- ❌ После повтора — Два возврата."
+    bulky = "\n\n<details><summary>Подробности проверки снимков</summary>\n\n" + "raw " * 3000 + "\n\n</details>"
+    raw = report(case("❌ FAIL", "Возвраты", stages + bulky))
+    note = fit_report(raw, max_bytes=850, full_report_url=LINK)
+    assert "Два возврата" in note and LINK in note and "raw " not in note
+    assert len(note.encode()) <= 850 and note.count("<details>") == note.count("</details>")

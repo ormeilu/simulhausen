@@ -26,9 +26,10 @@ from agno.models.response import ToolExecution
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, ValidationError, model_validator
 
 from simulhausen._report_locale import ReportMessages
+from simulhausen._timing_report import target_timing_lines
 from simulhausen.harbor.paths import TRAJECTORY_FILE, TRANSCRIPT_FILE, TRANSCRIPT_MARKDOWN_FILE
 from simulhausen.harbor.spec import WaitConditionSpec  # noqa: TC001 - Pydantic evaluates this annotation
-from simulhausen.types import AdapterCapabilities, ScenarioState
+from simulhausen.types import AdapterCapabilities, ScenarioState, TargetCallTiming
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -177,6 +178,7 @@ class Transcript(_Record):
     error: str | None = None
     total_time: float = 0.0
     agent_time: float = 0.0
+    target_calls: list[TargetCallTiming] = Field(default_factory=list)
     # The target with secrets removed (see targets.redact_target).
     target: dict[str, Any] | None = None
 
@@ -300,6 +302,7 @@ def build_transcript(
         thread_id=thread_id,
         messages=messages,
         agent_turns=[turns[index] for index in sorted(turns)],
+        target_calls=list(state.target_calls) if state else [],
         injected=list(injected),
         checkpoints=list(checkpoints),
         snapshots=list(snapshots),
@@ -313,7 +316,9 @@ def build_transcript(
         harness_error=harness_error,
         error=error,
         total_time=total_time,
-        agent_time=agent_time,
+        agent_time=sum(call.elapsed_ns for call in state.target_calls) / 1e9
+        if state and state.target_calls
+        else agent_time,
         target=target,
     )
 
@@ -455,6 +460,7 @@ def _transcript_markdown(transcript: Transcript, outcome: str | None, msg: Repor
         lines.append(f"- {error}: {transcript.error}")
     if outcome:
         lines += ["", outcome.rstrip()]
+    lines.extend(target_timing_lines(transcript.target_calls, msg))
     lines += ["", "## " + msg("Dialogue"), ""]
     if not transcript.messages:
         lines += [f"_{msg('No messages were recorded.')}_", ""]

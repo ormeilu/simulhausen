@@ -323,6 +323,8 @@ async def test_named_simulated_users_receive_only_their_own_routed_messages(monk
     assert target_inputs[0].thread_id == target_inputs[1].thread_id
     assert [message["content"] for message in target_inputs[0].messages] == ["fixed acknowledgement", "First goal"]
     assert grade.transcript is not None
+    assert [call.participant for call in grade.result.target_calls] == ["desk", "desk"]
+    assert grade.transcript.target_calls == grade.result.target_calls
     assert grade.transcript.injected == [2]
     assert grade.transcript.to_state().tool_calls("lookup").first.participant == "desk"
 

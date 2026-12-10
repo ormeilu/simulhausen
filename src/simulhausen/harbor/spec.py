@@ -38,6 +38,7 @@ from pydantic import (
 )
 
 from simulhausen.harbor.errors import ConfigError
+from simulhausen.types import SnapshotReport  # noqa: TC001 - Pydantic evaluates this annotation.
 
 if TYPE_CHECKING:
     import os
@@ -181,6 +182,7 @@ class SnapshotEqualsCheck(_NamedCheck):
     type: Literal["snapshot_equals"]
     snapshot: str = Field(min_length=1)
     expected: JsonValue
+    report: SnapshotReport | None = None
 
     @model_serializer
     def _serialize(self) -> dict[str, JsonValue]:
@@ -188,6 +190,8 @@ class SnapshotEqualsCheck(_NamedCheck):
         data: dict[str, JsonValue] = {"type": self.type, "snapshot": self.snapshot, "expected": self.expected}
         if self.name is not None:
             data["name"] = self.name
+        if self.report is not None:
+            data["report"] = self.report.model_dump(mode="json", exclude_none=True)
         return data
 
     def describe(self) -> str:
@@ -573,9 +577,9 @@ class ScenarioSpec(_Data):
         """A copy without anything only the judge needs: criteria, checks, context, judge model.
 
         Checkpoint steps stay, with their criteria removed, so the dialogue still records
-        where they sit. ``check`` steps retain their positions. Expected values and registered check
-        arguments stay with the verifier. A `wait_condition` retains its expected value
-        because it determines when the dialogue can proceed.
+        where they sit. ``check`` steps retain their positions. Snapshot expected values and report text
+        stay with the verifier, along with registered check arguments. A `wait_condition` retains its
+        expected value because it determines when the dialogue can proceed.
         """
         script = None
         if self.script is not None:
@@ -584,7 +588,7 @@ class ScenarioSpec(_Data):
                 if isinstance(step.judge, JudgeCheckpointSpec):
                     step = step.model_copy(update={"judge": JudgeCheckpointSpec()})
                 elif isinstance(step.check, SnapshotEqualsCheck):
-                    hidden_check = step.check.model_copy(update={"expected": None, "name": None})
+                    hidden_check = step.check.model_copy(update={"expected": None, "name": None, "report": None})
                     step = step.model_copy(update={"check": hidden_check})
                 elif isinstance(step.check, RegisteredCheck):
                     step = step.model_copy(update={"check": RegisteredCheck(type="registered", check="verifier-only")})

@@ -36,6 +36,7 @@ from simulhausen.types import (
     JudgeCall,
     ScenarioResult,
     ScenarioState,
+    TargetCallTiming,
     TrialsResult,
 )
 
@@ -217,12 +218,22 @@ class _Simulation:
         self._log("agent", turn.content)
 
     async def _target_call(self, adapter: AgentAdapter, input: AgentInput) -> AgentTurn:
-        started = time.perf_counter()
-        try:
-            with _span("target", input.participant or "call", boundary="adapter", turn=self.state.current_turn):
+        with _span("target", input.participant or "call", boundary="adapter", turn=self.state.current_turn):
+            replied = False
+            started = time.perf_counter_ns()
+            try:
                 response = await adapter.call(input)
-        finally:
-            self.agent_time += time.perf_counter() - started
+                replied = True
+            finally:
+                elapsed_ns = time.perf_counter_ns() - started
+                self.agent_time += elapsed_ns / 1_000_000_000
+                self.state.target_calls.append(
+                    TargetCallTiming(
+                        participant=input.participant or "agent",
+                        elapsed_ns=elapsed_ns,
+                        outcome="reply" if replied else "error",
+                    )
+                )
         return response if isinstance(response, AgentTurn) else AgentTurn(content=str(response or ""))
 
     async def addressed(self, step: AddressedStep) -> None:
@@ -519,6 +530,8 @@ class _Simulation:
             harness_error=harness_error,
             total_time=total_time,
             agent_time=self.agent_time,
+            target_calls=list(self.state.target_calls),
+            target_measurement_id=self.state.thread_id if self.state.target_calls else None,
             judge_time=self.judge_time,
             simulator_time=self.simulator_time,
             judge_calls=list(self.judge_calls),

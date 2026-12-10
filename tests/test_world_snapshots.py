@@ -34,12 +34,25 @@ async def test_refund_evidence_survives_teardown(refund: ScenarioSpec, duplicate
     assert saved.snapshots[2].value == [{"order": "1042", "cents": 4900}] * (2 if duplicate else 1)
     assert partials[0].snapshots == saved.snapshots[:1]
     assert len(saved.agent_turns) == 2 and saved.agent_turns[1].tools[0]["tool_name"] == "issue_refund"
+    evidence = judgement.result._snapshot_report
+    assert evidence is not None
+    assert [(check.capture_step, check.step) for check in evidence.checks] == [(0, None), (3, None), (6, None)]
+    authored = evidence.checks[-1].report
+    assert authored is not None
+    assert authored.duplicate == {
+        "en": "Order 1042 has a duplicate refund.",
+        "ru": "По заказу 1042 зарегистрирован повторный возврат.",
+    }
     markdown = judgement.markdown()
-    assert "Both arrays are empty." in markdown
-    assert "Expected items: 1 · Observed: 2" in markdown if duplicate else markdown.count("Matching items: 1") == 2
+    assert "No refunds." in markdown
+    if duplicate:
+        assert "Two refunds were recorded; only one was expected." in markdown
+    else:
+        assert markdown.count("One refund.") == 2
     report = judgement.to_json_dict(judgement.reward())
     assert report["attempt_id"] == transcript.thread_id
     assert report["snapshots"][-1]["value"] == saved.snapshots[-1].value
+    assert all("report" not in check and "capture_step" not in check for check in report["checks"])
     assert [v["status"] for v in report["record"]["verdicts"]] == [
         "passed",
         "passed",
@@ -80,10 +93,24 @@ def test_rejects_unknown_and_duplicate_captures(refund: ScenarioSpec) -> None:
 def test_export_preserves_expected_null_and_withholds_checkpoint_answer(refund: ScenarioSpec) -> None:
     data = refund.to_json_dict()
     data["checks"][0]["expected"] = None
-    data["script"].append({"check": {**data["checks"][-1], "name": "checkpoint verdict"}})
+    checkpoint = {**data["checks"][-1], "name": "checkpoint verdict", "report": {"stage": "Checkpoint"}}
+    data["script"].append({"check": checkpoint})
     spec = ScenarioSpec.model_validate(data)
-    assert ScenarioSpec.model_validate(spec.to_json_dict()) == spec
+    exported = spec.to_json_dict()
+    assert exported["script"][-1]["check"] == checkpoint
+    assert ScenarioSpec.model_validate(exported) == spec
     hidden = spec.for_agent_phase().to_json_dict()
-    assert hidden["script"][-1]["check"]["expected"] is None
-    assert "name" not in hidden["script"][-1]["check"]
+    assert hidden["script"][-1]["check"] == {
+        "type": "snapshot_equals",
+        "snapshot": "after-repeat",
+        "expected": None,
+    }
     ScenarioSpec.model_validate(hidden)
+
+
+@pytest.mark.parametrize("report", [{"stage": {"de": "Vorher"}}, {"summary": "ledger"}])
+def test_snapshot_report_rejects_unknown_fields_and_locales(refund: ScenarioSpec, report: object) -> None:
+    data = refund.to_json_dict()
+    data["checks"][0]["report"] = report
+    with pytest.raises(ValidationError, match=r"checks\.0\.snapshot_equals\.report"):
+        ScenarioSpec.model_validate(data)

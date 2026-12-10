@@ -9,7 +9,7 @@ from enum import StrEnum
 from math import comb
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, overload
 
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 if TYPE_CHECKING:
     from agno.models.message import MessageReferences
@@ -360,6 +360,14 @@ class ToolCalls(Sequence[ToolCall]):
         return [call.output for call in self._calls]
 
 
+class TargetCallTiming(BaseModel):
+    """Elapsed wall time inside one call to a target adapter, measured with a monotonic clock."""
+
+    participant: str
+    elapsed_ns: int = Field(ge=0, le=2**63 - 1, strict=True)
+    outcome: Literal["reply", "error"]
+
+
 @dataclass
 class ScenarioState:
     """Dialogue state: transcript, accumulated tool executions and references."""
@@ -385,6 +393,8 @@ class ScenarioState:
     _participant_seen: dict[tuple[str, str], int] = field(default_factory=dict, repr=False, compare=False)
     _opaque_tool_activity: bool = field(default=False, repr=False, compare=False)
     world: AttemptWorld | None = field(default=None, repr=False, compare=False)
+
+    target_calls: list[TargetCallTiming] = field(default_factory=list)
 
     @classmethod
     def from_report(
@@ -798,6 +808,20 @@ class ScenarioStatus(StrEnum):
     WARN = "warn"
 
 
+type SnapshotReportText = str | dict[Literal["en", "ru"], str]
+
+
+class SnapshotReport(BaseModel):
+    """Optional author-supplied descriptions for the human-readable snapshot report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage: SnapshotReportText | None = None
+    matched: SnapshotReportText | None = None
+    duplicate: SnapshotReportText | None = None
+    duplicate_observation: SnapshotReportText | None = None
+
+
 class _SnapshotCheck(BaseModel):
     number: int
     name: str | None
@@ -805,6 +829,8 @@ class _SnapshotCheck(BaseModel):
     step: int | None
     expected: JsonValue
     observed: JsonValue
+    report: SnapshotReport | None = None
+    capture_step: int | None = None
 
 
 class _SnapshotReport(BaseModel):
@@ -852,6 +878,9 @@ class ScenarioResult:
     attempt_id: str | None = None
     artifact_dir: str | None = None
     _snapshot_report: _SnapshotReport | None = field(default=None, repr=False, compare=False)
+    target_calls: list[TargetCallTiming] = field(default_factory=list)
+    target_measurement_id: str | None = None
+    target_calls_replayed: bool = False
 
     @property
     def status(self) -> ScenarioStatus:

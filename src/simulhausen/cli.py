@@ -152,6 +152,8 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         judgement = unreadable_transcript(spec, str(exc))
     else:
         judgement = asyncio.run(judge_transcript(spec, transcript, model=args.model))
+        if args.trial_recording:
+            judgement.result.target_calls_replayed = False
     return _finish_judgement(args, judgement)
 
 
@@ -367,6 +369,9 @@ def build_parser() -> argparse.ArgumentParser:
     judge_parser = harbor_commands.add_parser("judge", help="grade a recorded dialogue and write reward.json")
     _scenario_arguments(judge_parser)
     judge_parser.add_argument("--transcript", type=Path, default=Path(DEFAULT_TRANSCRIPT), metavar="PATH")
+    judge_parser.add_argument(
+        "--trial-recording", action="store_true", help="use timings from the play phase of this same Harbor trial"
+    )
     judge_parser.add_argument("--out", type=Path, default=Path(VERIFIER_LOGS_DIR), metavar="DIR")
     _reward_arguments(judge_parser)
     judge_parser.set_defaults(handler=_cmd_judge)

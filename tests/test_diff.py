@@ -6,6 +6,8 @@ import pytest
 
 from simulhausen.cli import EXIT_OK, EXIT_REGRESSION, EXIT_USAGE, main
 from simulhausen.diff import DIFF_MARKER, ScenarioSide, diff_reports, load_report
+from simulhausen.evidence_export import EvidenceExportPolicy
+from simulhausen.reporting import to_comment
 
 
 def _scenario(name: str, status: str = "pass", *, test_id: str | None = "t.py::test", **extra: Any) -> dict[str, Any]:
@@ -189,6 +191,114 @@ def test_to_dict_is_json_ready() -> None:
     assert first["head"]["usage"] is None
     assert second["base"] is None
     assert second["head"]["usage"]["total_tokens"] == 7
+
+
+def _call(participant: str, milliseconds: int, outcome: str = "reply") -> dict[str, Any]:
+    return {"participant": participant, "elapsed_ns": milliseconds * 1_000_000, "outcome": outcome}
+
+
+def test_target_latency_compares_completed_replies_per_case_and_participant() -> None:
+    base = _report(
+        _scenario("same name", target_calls=[_call("agent", 100), _call("agent", 1, "error"), _call("billing", 200)]),
+        _scenario(
+            "same name", target_calls=[_call("agent", 200), _call("support", 1, "error"), _call("[omitted]", 20)]
+        ),
+        _scenario("same name", test_id="legacy.py::test", total_time=900),
+    )
+    head = _report(
+        _scenario("same name", target_calls=[_call("agent", 300), _call("billing", 100), _call("support", 250)]),
+        _scenario("same name", target_calls=[_call("agent", 500), {**_call("agent", 0), "elapsed_ns": False}]),
+        _scenario("same name", test_id="legacy.py::test", total_time=1),
+        _scenario("new case", target_calls=[_call("agent", 2000)]),
+    )
+
+    comparison = diff_reports(base, head)
+    measured, legacy, added = comparison.to_dict()["scenarios"]
+    agent, billing, support = measured["target_latency"]
+    assert measured["kind"] == "unchanged"
+    assert agent == {
+        "participant": "agent",
+        "base": {"replies": 2, "median_ns": 150_000_000},
+        "head": {"replies": 2, "median_ns": 400_000_000},
+        "delta_ns": 250_000_000,
+        "delta_percent": pytest.approx(166.6666666667),
+    }
+    assert billing["delta_ns"] == -100_000_000 and billing["delta_percent"] == -50.0
+    assert support["base"] == {"replies": 0, "median_ns": None}
+    assert support["delta_ns"] is None and support["delta_percent"] is None
+    assert legacy["target_latency"] == added["target_latency"] == []
+    assert not comparison.has_regressions
+    for output in (comparison.to_text(), comparison.to_markdown(), comparison.to_comment()):
+        assert "150.000 ms (n=2) → 400.000 ms (n=2) (+250.000 ms, +166.7%) · slower" in output
+        assert "· faster" in output
+        assert "no completed replies → 250.000 ms (n=1)" in output
+        assert "2,000.000 ms" not in output
+    assert "same name: unmeasured" in comparison.to_text()
+    assert "Медианное время ответа агента" in comparison.to_markdown(locale="ru")
+    assert "150,000 мс (n = 2) → 400,000 мс (n = 2)" in comparison.to_comment(locale="ru")
+    assert "· медленнее" in comparison.to_comment(locale="ru")
+    assert "· быстрее" in comparison.to_comment(locale="ru")
+
+
+def test_repeated_and_shared_target_measurements_do_not_inflate_latency_comparison() -> None:
+    def attempt(name: str, measurement: str, millis: int) -> dict[str, Any]:
+        return _scenario(name, target_measurement_id=measurement, target_calls=[_call("agent", millis)])
+
+    reused = attempt("with regrade", "shared", 900)
+    past = attempt("with regrade", "old", 100)
+    latest = attempt("with regrade", "fresh", 200)
+    omitted = attempt("with regrade", "[omitted]", 901)
+    same = attempt("same transcript on both sides", "same", 3)
+    comparison = diff_reports(_report(reused, past, past, same), _report(reused, latest, latest, same, omitted))
+
+    measured, unmeasured = comparison.to_dict()["scenarios"]
+    assert measured["shared_target_measurements"] == 1
+    [agent] = measured["target_latency"]
+    assert agent["base"] == {"replies": 1, "median_ns": 100_000_000}
+    assert agent["head"] == {"replies": 1, "median_ns": 200_000_000}
+    assert unmeasured["target_latency"] == [] and unmeasured["shared_target_measurements"] == 1
+    assert "same transcript on both sides: unmeasured (Shared measurements excluded: 1)" in comparison.to_text()
+    assert "900.000 ms" not in comparison.to_markdown()
+
+
+def test_target_latency_with_a_legacy_baseline_and_anonymous_comment() -> None:
+    before = _report(_scenario("Private case", total_time=1000))
+    after = _report(_scenario("Private case", target_calls=[_call("Private target", 120)]))
+    comparison = diff_reports(before, after)
+
+    [scenario] = comparison.to_dict()["scenarios"]
+    [target] = scenario["target_latency"]
+    assert target["base"] is None and target["delta_ns"] is None
+    assert "Reply latency was not measured." in diff_reports(before, before).to_comment()
+    note = to_comment([], comparison=comparison, export_policy=EvidenceExportPolicy(omit_fields=("secret",)))
+    assert "Median reply latency: Case 1 / Target 1: unmeasured → 120.000 ms (n=1)" in note
+    assert "Private" not in note
+
+
+def test_comment_prioritizes_latency_when_comparison_detail_does_not_all_fit() -> None:
+    name = "🧪" * 80
+    before = _report(_scenario(name, target_calls=[_call("agent", 10)]))
+    after = _report(_scenario(name, "fail", target_calls=[_call("agent", 20)]))
+    comparison = diff_reports(before, after)
+
+    note = comparison.to_comment(max_bytes=540)
+    assert len(note.encode()) <= 540
+    assert "1 newly failing" in note
+    assert "10.000 ms (n=1) → 20.000 ms (n=1) (+10.000 ms, +100.0%)" in note
+
+
+def test_replayed_timings_do_not_count_or_suppress_the_fresh_measurement() -> None:
+    old = _scenario("case", target_measurement_id="old", target_calls=[_call("agent", 10)])
+    fresh = _scenario("case", target_measurement_id="fresh", target_calls=[_call("agent", 20)])
+    old_replay, fresh_replay = (dict(attempt, target_calls_replayed=True) for attempt in (old, fresh))
+    diff = diff_reports(_report(old, fresh_replay), _report(old_replay, fresh_replay, fresh))
+
+    [case] = diff.to_dict()["scenarios"]
+    [agent] = case["target_latency"]
+    assert case["shared_target_measurements"] == 0
+    assert agent["base"] == {"replies": 1, "median_ns": 10_000_000}
+    assert agent["head"] == {"replies": 1, "median_ns": 20_000_000}
+    assert "10.000 ms (n=1) → unmeasured" in diff_reports(_report(old), _report(fresh_replay)).to_text()
 
 
 # -- files and the command line -------------------------------------------------------

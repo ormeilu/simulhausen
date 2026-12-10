@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from simulhausen._report_locale import ReportMessages
     from simulhausen.evidence_export import _Redactor
-    from simulhausen.types import ScenarioResult, _SnapshotCheck
+    from simulhausen.types import CriterionStatus, ScenarioResult, SnapshotReportText, _SnapshotCheck
 
 
 def failure_summary(result: ScenarioResult) -> str:
@@ -44,9 +44,73 @@ def snapshot_title(
         return msg("Snapshot {snapshot}", snapshot=label)
     name = redact(check.name)
     if markdown:
-        name = " ".join(name.splitlines())
-        name = re.sub(r"([\\`*_\[\]~])", r"\\\1", escape(name, quote=False))
+        name = _markdown_literal(name)
     return msg("{name} (snapshot {snapshot})", name=name, snapshot=label)
+
+
+def snapshot_diagnosis(check: _SnapshotCheck, msg: ReportMessages) -> str | None:
+    """Return the authored diagnosis for one inserted copy of an expected item."""
+    if check.report is None or check.capture_step is None:
+        return None
+    diagnosis = _localized(check.report.duplicate, msg)
+    expected, observed = check.expected, check.observed
+    if not diagnosis or not isinstance(expected, list) or not isinstance(observed, list):
+        return None
+    if not expected or len(observed) != len(expected) + 1:
+        return None
+    before, after = [_json(item) for item in expected], [_json(item) for item in observed]
+    inserted = next((index for index, value in enumerate(before) if value != after[index]), len(before))
+    if after[inserted] in before and before[inserted:] == after[inserted + 1 :]:
+        return diagnosis
+    return None
+
+
+def snapshot_stage(check: _SnapshotCheck, status: CriterionStatus, msg: ReportMessages) -> str | None:
+    """Describe an annotated stage with recorded evidence as a Markdown line."""
+    if check.report is None or status == "inconclusive":
+        return None
+    stage = _localized(check.report.stage, msg)
+    if status == "passed":
+        authored = _localized(check.report.matched, msg)
+        fallback = msg("Matches the expected state.")
+    else:
+        diagnosis = snapshot_diagnosis(check, msg)
+        authored = (_localized(check.report.duplicate_observation, msg) or diagnosis) if diagnosis else None
+        fallback = msg("Snapshot values differ.")
+    if not stage and not authored:
+        return None
+    label = _markdown_literal(stage) if stage else msg("Snapshot {snapshot}", snapshot=_code(check.snapshot))
+    return f"{label} — {_markdown_literal(authored or fallback)}"
+
+
+def snapshot_timeline(
+    stages: list[tuple[int, str]], details: list[str], msg: ReportMessages, *, heading: str
+) -> list[str]:
+    if not stages:
+        return []
+    return [
+        "",
+        heading,
+        "",
+        *(line for _, line in sorted(stages, key=lambda stage: stage[0])),
+        "",
+        f"<details><summary>{msg('Snapshot check details')}</summary>",
+        "",
+        *details,
+        "",
+        "</details>",
+        "",
+    ]
+
+
+def _localized(value: SnapshotReportText | None, msg: ReportMessages) -> str | None:
+    if isinstance(value, dict):
+        return next((text for locale, text in value.items() if locale == msg.locale), None)
+    return value
+
+
+def _markdown_literal(value: str) -> str:
+    return re.sub(r"([\\`*_\[\]~])", r"\\\1", escape(" ".join(value.splitlines()), quote=False))
 
 
 def snapshot_details(

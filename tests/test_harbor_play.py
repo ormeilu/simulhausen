@@ -216,7 +216,8 @@ async def test_an_interrupted_dialogue_keeps_what_was_played(no_simulator: None)
     assert transcript.stop_reason == "harness_error"
     assert transcript.error == "interrupted (SIGINT or timeout) before the dialogue finished"
     assert [m.content for m in transcript.messages] == ["hello", "ok", "hang"]
-    assert transcript.agent_time == 0.0  # run() reports nothing when it is cancelled
+    assert [call.outcome for call in transcript.target_calls] == ["reply", "error"]
+    assert transcript.agent_time == sum(call.elapsed_ns for call in transcript.target_calls) / 1e9
 
 
 async def test_a_cancellation_propagates_by_default(no_simulator: None) -> None:

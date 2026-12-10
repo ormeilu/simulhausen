@@ -1,9 +1,12 @@
+import { getLocale, serverMessage, t } from '@/i18n';
 import { Badge, Button, Callout, Heading, Input, Select, Text } from '@fluxui-dev/react';
 import { Form, router, useHttp, usePage } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
 
 import DataTable from '@/components/DataTable';
 import FieldHelp from '@/components/FieldHelp';
+import PasswordInput from '@/components/PasswordInput';
+import { projectRoleLabel } from '@/features/projects/types';
 import { ConfirmAction, editorClass, SecretBox, SettingsSection } from './shared';
 
 const roles = ['reader', 'author', 'admin'] as const;
@@ -44,7 +47,7 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
     const user = usePage().props.auth.user;
 
     function accountCreated(result: SetupLink, email: string) {
-        setStatus('Account created and project access granted.');
+        setStatus(serverMessage('Account created and project access granted.'));
         setLink(result.setup_url ? { url: result.setup_url, email, expires: result.expires_at } : null);
         setEditor(null);
         router.reload({ only: ['members'] });
@@ -57,22 +60,22 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
         try {
             const result = await issueLink.post(`${path}/members/${member.id}/password-link`, {
                 onError: (errors) =>
-                    setFailure(String(errors.account ?? 'This account cannot receive a password link.')),
+                    setFailure(serverMessage(String(errors.account ?? 'This account cannot receive a password link.'))),
             });
             if (result.setup_url) setLink({ url: result.setup_url, email: member.email, expires: result.expires_at });
         } catch {
-            setFailure((message) => message || 'Could not confirm that a password link was created.');
+            setFailure((message) => message || t('Could not confirm that a password link was created.'));
         }
     }
 
     return (
         <>
             <SettingsSection
-                title="Project members"
+                title={t('Project members')}
                 action={
                     <div className="flex flex-wrap gap-2">
                         <Button type="button" onClick={() => setEditor('grant')}>
-                            Grant access
+                            {t('Grant access')}
                         </Button>
                         {canCreateAccounts && (
                             <Button
@@ -82,7 +85,7 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                                     setEditor('account');
                                 }}
                             >
-                                Create account
+                                {t('Create account')}
                             </Button>
                         )}
                     </div>
@@ -92,12 +95,14 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                 {failure && <Callout variant="danger" role="alert" heading={failure} />}
                 {link && (
                     <SecretBox
-                        label={`Password link for ${link.email}`}
+                        label={t('Password link for {email}', { email: link.email })}
                         value={link.url}
                         detail={
                             link.expires
-                                ? `Share this link with the account holder. It expires at ${new Date(link.expires).toLocaleString()}.`
-                                : 'Share this link with the account holder.'
+                                ? t('Share this link with the account holder. It expires at {expires}.', {
+                                      expires: new Date(link.expires).toLocaleString(getLocale()),
+                                  })
+                                : t('Share this link with the account holder.')
                         }
                         onClose={() => setLink(null)}
                     />
@@ -105,7 +110,7 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                 {editor === 'grant' && (
                     <RoleEditor
                         path={`${path}/members`}
-                        title="Grant access to an existing account"
+                        title={t('Grant access to an existing account')}
                         close={() => setEditor(null)}
                     />
                 )}
@@ -121,20 +126,20 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                     <RoleEditor
                         key={editor.id}
                         path={`${path}/members/${editor.id}`}
-                        title={`Edit role for ${editor.name}`}
+                        title={t('Edit role for {name}', { name: editor.name })}
                         member={editor}
                         close={() => setEditor(null)}
                     />
                 )}
                 {members.length ? (
                     <DataTable
-                        label="Project members"
+                        labelKey="Project members"
                         rows={members}
                         rowKey={(row) => row.id}
                         columns={[
                             {
                                 key: 'name',
-                                label: 'Member',
+                                label: t('Member'),
                                 value: (row) => row.email,
                                 minWidth: 170,
                                 render: (row) => (
@@ -146,40 +151,40 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                             },
                             {
                                 key: 'role',
-                                label: 'Role',
+                                label: t('Role'),
                                 value: (row) => row.role,
                                 render: (row) => (
                                     <div className="flex flex-wrap items-center gap-1">
-                                        <span>{row.role}</span>
-                                        {row.site_admin && <Badge size="sm">Site admin</Badge>}
+                                        <span>{projectRoleLabel(row.role)}</span>
+                                        {row.site_admin && <Badge size="sm">{t('Site admin')}</Badge>}
                                     </div>
                                 ),
                             },
                             {
                                 key: 'account',
-                                label: 'Sign-in state',
+                                label: t('Sign-in state'),
                                 value: (row) =>
                                     row.disabled_at
-                                        ? 'Deactivated'
+                                        ? t('Deactivated')
                                         : row.account_type === 'oidc'
-                                          ? 'Single sign-on'
+                                          ? t('Single sign-on')
                                           : row.password_set
-                                            ? 'Local'
-                                            : 'Password pending',
+                                            ? t('Local')
+                                            : t('Password pending'),
                                 render: (row) =>
                                     row.disabled_at ? (
-                                        <Badge color="red">Deactivated</Badge>
+                                        <Badge color="red">{t('Deactivated')}</Badge>
                                     ) : row.account_type === 'oidc' ? (
-                                        'Single sign-on'
+                                        t('Single sign-on')
                                     ) : row.password_set ? (
-                                        'Local'
+                                        t('Local')
                                     ) : (
-                                        'Password pending'
+                                        t('Password pending')
                                     ),
                             },
                             {
                                 key: 'actions',
-                                label: 'Actions',
+                                label: t('Actions'),
                                 minWidth: 230,
                                 sortable: false,
                                 render: (row) => {
@@ -188,13 +193,13 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                                         <div className="flex flex-wrap items-start gap-1">
                                             {canEdit && (
                                                 <Button type="button" size="sm" onClick={() => setEditor(row)}>
-                                                    Edit role
+                                                    {t('Edit role')}
                                                 </Button>
                                             )}
                                             {canEdit && (
                                                 <ConfirmAction
-                                                    label="Remove access"
-                                                    message="Remove this member from the project?"
+                                                    label={t('Remove access')}
+                                                    message={t('Remove this member from the project?')}
                                                     onConfirm={() =>
                                                         router.delete(`${path}/members/${row.id}`, {
                                                             preserveScroll: true,
@@ -212,7 +217,7 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                                                         void passwordLink(row);
                                                     }}
                                                 >
-                                                    Password link
+                                                    {t('Password link')}
                                                 </Button>
                                             )}
                                             {canCreateAccounts &&
@@ -230,12 +235,12 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                                                             )
                                                         }
                                                     >
-                                                        Reactivate
+                                                        {t('Reactivate')}
                                                     </Button>
                                                 ) : (
                                                     <ConfirmAction
-                                                        label="Deactivate"
-                                                        message="Deactivate this account across all projects?"
+                                                        label={t('Deactivate')}
+                                                        message={t('Deactivate this account across all projects?')}
                                                         onConfirm={() =>
                                                             router.post(
                                                                 `${path}/members/${row.id}/deactivate`,
@@ -252,20 +257,20 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
                         ]}
                     />
                 ) : (
-                    <Text>No project members assigned.</Text>
+                    <Text>{t('No project members assigned.')}</Text>
                 )}
             </SettingsSection>
             {canCreateAccounts && (
-                <SettingsSection title="Single sign-on">
+                <SettingsSection title={t('Single sign-on')}>
                     {oidcEnabled ? (
                         <Input
-                            label="OpenID Connect callback URL"
+                            label={t('OpenID Connect callback URL')}
                             value={oidcCallback}
                             readOnly
                             onFocus={(event) => event.target.select()}
                         />
                     ) : (
-                        <Text>OpenID Connect is not configured.</Text>
+                        <Text>{t('OpenID Connect is not configured.')}</Text>
                     )}
                 </SettingsSection>
             )}
@@ -276,7 +281,7 @@ export default function AccessSettings({ path, members, canCreateAccounts, oidcE
 function RoleOptions() {
     return roles.map((role) => (
         <Select.Option key={role} value={role}>
-            {role[0].toUpperCase() + role.slice(1)}
+            {projectRoleLabel(role)}
         </Select.Option>
     ));
 }
@@ -297,16 +302,18 @@ function RoleEditor({
             {({ processing }) => (
                 <>
                     <Heading level={3}>{title}</Heading>
-                    {!member && <Input name="email" label="Email" type="email" autoFocus maxLength={255} required />}
-                    <Select name="role" label="Project role" defaultValue={member?.role ?? 'reader'}>
+                    {!member && (
+                        <Input name="email" label={t('Email')} type="email" autoFocus maxLength={255} required />
+                    )}
+                    <Select name="role" label={t('Project role')} defaultValue={member?.role ?? 'reader'}>
                         <RoleOptions />
                     </Select>
                     <div className="flex gap-2">
                         <Button type="submit" variant="primary" disabled={processing}>
-                            {member ? 'Save role' : 'Grant access'}
+                            {member ? t('Save role') : t('Grant access')}
                         </Button>
                         <Button type="button" variant="ghost" onClick={close}>
-                            Cancel
+                            {t('Cancel')}
                         </Button>
                     </div>
                 </>
@@ -357,13 +364,17 @@ function AccountEditor({
             created(
                 await form.post(`${path}/accounts`, {
                     onError: (errors) =>
-                        setFailure(String(Object.values(errors)[0] ?? 'Check the account details and try again.')),
+                        setFailure(
+                            serverMessage(
+                                String(Object.values(errors)[0] ?? 'Check the account details and try again.'),
+                            ),
+                        ),
                 }),
                 email,
             );
         } catch {
             setFailure(
-                (message) => message || 'Could not confirm account creation. Check the member list before retrying.',
+                (message) => message || t('Could not confirm account creation. Check the member list before retrying.'),
             );
         } finally {
             form.reset('password');
@@ -377,58 +388,58 @@ function AccountEditor({
             }}
             className={editorClass}
         >
-            <Heading level={3}>Create account</Heading>
+            <Heading level={3}>{t('Create account')}</Heading>
             {failure && <Callout variant="danger" role="alert" heading={failure} />}
             <div className="grid gap-4 sm:grid-cols-2">
                 <Input
-                    label="Name"
+                    label={t('Name')}
                     autoFocus
                     value={form.data.name}
-                    error={form.errors.name}
+                    error={form.errors.name && serverMessage(form.errors.name)}
                     onChange={(event) => form.setData('name', event.target.value)}
                     maxLength={255}
                     required
                 />
                 <Input
-                    label="Email"
+                    label={t('Email')}
                     type="email"
                     value={form.data.email}
-                    error={form.errors.email}
+                    error={form.errors.email && serverMessage(form.errors.email)}
                     onChange={(event) => form.setData('email', event.target.value)}
                     maxLength={255}
                     required
                 />
                 <Select
-                    label="Project role"
+                    label={t('Project role')}
                     value={form.data.role}
                     onValueChange={(value) => form.setData('role', value)}
-                    error={form.errors.role}
+                    error={form.errors.role && serverMessage(form.errors.role)}
                 >
                     <RoleOptions />
                 </Select>
                 <Select
-                    label="Sign-in method"
+                    label={t('Sign-in method')}
                     value={form.data.method}
                     onValueChange={(value) => {
                         form.setData({ ...form.data, method: value, password: '', subject: '' });
                         form.clearErrors('password', 'subject');
                     }}
-                    error={form.errors.method}
+                    error={form.errors.method && serverMessage(form.errors.method)}
                 >
-                    <Select.Option value="local">Local password</Select.Option>
-                    {oidcEnabled && <Select.Option value="oidc">OpenID Connect</Select.Option>}
+                    <Select.Option value="local">{t('Local password')}</Select.Option>
+                    {oidcEnabled && <Select.Option value="oidc">{t('OpenID Connect')}</Select.Option>}
                 </Select>
             </div>
             {form.data.method === 'oidc' ? (
                 <div className="space-y-2">
                     <FieldHelp
-                        label="OIDC subject"
-                        text="Use the account's stable subject identifier from your provider."
+                        label={t('OIDC subject')}
+                        text={t("Use the account's stable subject identifier from your provider.")}
                     />
                     <Input
-                        aria-label="OIDC subject"
+                        aria-label={t('OIDC subject')}
                         value={form.data.subject}
-                        error={form.errors.subject}
+                        error={form.errors.subject && serverMessage(form.errors.subject)}
                         onChange={(event) => form.setData('subject', event.target.value)}
                         maxLength={255}
                         required
@@ -437,26 +448,24 @@ function AccountEditor({
             ) : (
                 <>
                     <Select
-                        label="Initial credential"
+                        label={t('Initial credential')}
                         value={credential}
                         onValueChange={(value) => {
                             setCredential(value);
                             form.resetAndClearErrors('password');
                         }}
                     >
-                        <Select.Option value="link">One-time password link</Select.Option>
-                        <Select.Option value="password">Set a password</Select.Option>
+                        <Select.Option value="link">{t('One-time password link')}</Select.Option>
+                        <Select.Option value="password">{t('Set a password')}</Select.Option>
                     </Select>
                     {credential === 'password' && (
-                        <Input
-                            label="Password"
-                            type="password"
+                        <PasswordInput
+                            label={t('Password')}
                             autoComplete="new-password"
-                            viewable
                             minLength={12}
                             required
                             value={form.data.password}
-                            error={form.errors.password}
+                            error={form.errors.password && serverMessage(form.errors.password)}
                             onChange={(event) => form.setData('password', event.target.value)}
                         />
                     )}
@@ -464,10 +473,10 @@ function AccountEditor({
             )}
             <div className="flex gap-2">
                 <Button type="submit" variant="primary" disabled={form.processing}>
-                    Create account
+                    {t('Create account')}
                 </Button>
                 <Button type="button" variant="ghost" disabled={form.processing} onClick={close}>
-                    Cancel
+                    {t('Cancel')}
                 </Button>
             </div>
         </form>

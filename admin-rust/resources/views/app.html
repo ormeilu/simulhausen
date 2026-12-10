@@ -6,6 +6,9 @@
 
         <script>
             (() => {
+                try {
+                    if (/(?:^|;\s*)simulhausen_locale=ru(?:;|$)/.test(document.cookie)) document.documentElement.lang = 'ru';
+                } catch { /* The HTML default applies when cookies are unavailable. */ }
                 let saved;
                 try { saved = localStorage['flux.appearance']; } catch {}
                 const media = matchMedia('(prefers-color-scheme: dark)');

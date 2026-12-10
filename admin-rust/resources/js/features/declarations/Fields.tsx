@@ -1,10 +1,11 @@
+import { serverMessage, t } from '@/i18n';
 import SharedFieldHelp from '@/components/FieldHelp';
 import { useId, type ReactNode } from 'react';
 import { fieldHelp } from './fieldHelp.js';
 
 export function FieldHelp({ label, help }: { label: string; help: string }) {
     const copy = fieldHelp[help];
-    return copy ? <SharedFieldHelp label={label} text={copy[0]} example={copy[1]} /> : null;
+    return copy ? <SharedFieldHelp label={label} text={t(copy[0])} example={t(copy[1])} /> : null;
 }
 
 export function Field({
@@ -45,7 +46,7 @@ export function FormErrors({ errors, except }: { errors: object; except?: string
             className="space-y-1 rounded-lg border border-red-500/25 bg-red-500/5 p-3 text-sm text-red-700 dark:text-red-300"
         >
             {messages.map(([key, message]) => (
-                <p key={key}>{String(message)}</p>
+                <p key={key}>{serverMessage(String(message))}</p>
             ))}
         </div>
     );

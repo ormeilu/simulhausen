@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { Heading } from '@fluxui-dev/react';
 import { ArrowDownTrayIcon } from '@fluxui-dev/react/icons';
 import { useId } from 'react';
@@ -7,7 +8,7 @@ import {
     pytestPreviewBytes,
     type PytestSuiteReport as SuiteReport,
 } from './pytest-suite-data';
-import { linkClass, mutedClass, panelClass, Status } from './report-ui';
+import { gateReason, linkClass, mutedClass, panelClass, Status } from './report-ui';
 import { useArtifact } from './use-artifact';
 
 export function PytestSuiteReport({
@@ -23,26 +24,26 @@ export function PytestSuiteReport({
     const oversized = report !== undefined && report.size > pytestPreviewBytes;
     const preview = useArtifact(oversized ? undefined : report?.url, decodePytestSuiteReport);
     const message = oversized
-        ? 'The scenario report exceeds the preview limit.'
+        ? t('The scenario report exceeds the preview limit.')
         : preview.state === 'loading'
-          ? 'Reading the scenario report…'
+          ? t('Reading the scenario report…')
           : preview.state === 'error'
-            ? 'Could not preview the saved scenario report.'
+            ? t('Could not preview the saved scenario report.')
             : preview.state === 'empty'
               ? liveStatus(jobStatus)
-                  ? 'The scenario report is pending.'
-                  : 'No scenario report was saved for this attempt.'
+                  ? t('The scenario report is pending.')
+                  : t('No scenario report was saved for this attempt.')
               : null;
 
     return (
         <section aria-labelledby={headingId} className={`${panelClass} space-y-4`}>
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
                 <Heading id={headingId} level={2} size="lg">
-                    Pytest suite results
+                    {t('Pytest suite results')}
                 </Heading>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
-                    {report && <Download href={report.url} label="Download full report" />}
-                    {outputUrl && <Download href={outputUrl} label="Download pytest output" />}
+                    {report && <Download href={report.url} label={t('Download full report')} />}
+                    {outputUrl && <Download href={outputUrl} label={t('Download pytest output')} />}
                 </div>
             </div>
             {message && (
@@ -70,10 +71,10 @@ function SuiteSummary({ report }: { report: SuiteReport }) {
             {gate && <SuiteGate gate={gate} />}
             <div className="space-y-2">
                 <Heading level={3} size="base">
-                    Scenario attempts
+                    {t('Scenario attempts')}
                 </Heading>
                 {attempts.total === 0 ? (
-                    <p className={mutedClass}>No scenario attempts were recorded.</p>
+                    <p className={mutedClass}>{t('No scenario attempts were recorded.')}</p>
                 ) : (
                     <>
                         <AttemptCounts counts={counts} />
@@ -89,13 +90,13 @@ function SuiteSummary({ report }: { report: SuiteReport }) {
                                         {testId && <p className={`${mutedClass} font-mono wrap-anywhere`}>{testId}</p>}
                                         {trial != null && trials != null && (
                                             <p className={mutedClass}>
-                                                Trial {trial} of {trials}
+                                                {t('Trial {number} of {total}', { number: trial, total: trials })}
                                             </p>
                                         )}
                                         {criteria.total > 0 && (
                                             <details className="mt-1">
                                                 <summary className="cursor-pointer font-medium">
-                                                    Criterion verdicts
+                                                    {t('Criterion verdicts')}
                                                 </summary>
                                                 <ul className="space-y-2 pt-2 pl-4">
                                                     {criteria.rows.map(({ criterion, status, reasoning }, index) => (
@@ -110,14 +111,20 @@ function SuiteSummary({ report }: { report: SuiteReport }) {
                                                         </li>
                                                     ))}
                                                 </ul>
-                                                <PreviewLimit preview={criteria} label="criterion verdicts" />
+                                                <PreviewLimit
+                                                    preview={criteria}
+                                                    message="Showing {count} of {total} criterion verdicts. Download the full report to see all."
+                                                />
                                             </details>
                                         )}
                                     </li>
                                 );
                             })}
                         </ol>
-                        <PreviewLimit preview={attempts} label="scenario attempts" />
+                        <PreviewLimit
+                            preview={attempts}
+                            message="Showing {count} of {total} scenario attempts. Download the full report to see all."
+                        />
                     </>
                 )}
             </div>
@@ -130,61 +137,74 @@ function SuiteGate({ gate }: { gate: NonNullable<SuiteReport['gate']> }) {
         <div className="min-w-0 space-y-2 border-b border-zinc-200 pb-4 dark:border-zinc-700">
             <div className="flex flex-wrap items-center gap-2">
                 <Heading level={3} size="base">
-                    Pytest release decision
+                    {t('Pytest release decision')}
                 </Heading>
                 <Status value={gate.status} />
             </div>
             <p className={`${mutedClass} tabular-nums`}>
-                {gate.verified} of {gate.total} scenarios verified · {gate.ordinaryPassed} of {gate.ordinaryVerified}{' '}
-                verified ordinary scenarios passed
+                {t(
+                    '{verified} of {total} scenarios verified · {passed} of {ordinary} verified ordinary scenarios passed',
+                    {
+                        verified: gate.verified,
+                        total: gate.total,
+                        passed: gate.ordinaryPassed,
+                        ordinary: gate.ordinaryVerified,
+                    },
+                )}
             </p>
             {gate.pytestExitCode != null && gate.pytestExitCode !== 0 && (
                 <p className="font-medium">
-                    Pytest exited with code {gate.pytestExitCode} before the release decision.
+                    {t('Pytest exited with code {code} before the release decision.', { code: gate.pytestExitCode })}
                 </p>
             )}
             {gate.reasons.total > 0 && (
                 <ul className="list-disc space-y-1 pl-5 wrap-anywhere">
                     {gate.reasons.rows.map((reason, index) => (
-                        <li key={index}>{reason}</li>
+                        <li key={index}>{gateReason(reason)}</li>
                     ))}
                 </ul>
             )}
-            <PreviewLimit preview={gate.reasons} label="release decision reasons" />
+            <PreviewLimit
+                preview={gate.reasons}
+                message="Showing {count} of {total} release decision reasons. Download the full report to see all."
+            />
             {gate.cases.total > 0 && (
                 <ul
-                    aria-label="Release decision cases"
+                    aria-label={t('Release decision cases')}
                     className="divide-y divide-zinc-200 border-y border-zinc-200 dark:divide-zinc-700 dark:border-zinc-700"
                 >
                     {gate.cases.rows.map(({ name, testId, status, critical, reason, counts, missing }, index) => (
                         <li key={index} className="min-w-0 space-y-1 py-2">
                             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                                 <span className="min-w-0 font-medium wrap-anywhere">
-                                    {name ?? testId ?? 'Unnamed scenario'}
+                                    {name ?? testId ?? t('Unnamed scenario')}
                                 </span>
                                 <Status value={status} />
                             </div>
                             {name && testId && <p className={`${mutedClass} font-mono wrap-anywhere`}>{testId}</p>}
                             <p className="wrap-anywhere">
-                                {critical && 'Critical · '}
-                                {reason}
+                                {critical && <>{t('Critical')} · </>}
+                                {gateReason(reason)}
                             </p>
                             <AttemptCounts counts={counts} missing={missing} />
                         </li>
                     ))}
                 </ul>
             )}
-            <PreviewLimit preview={gate.cases} label="release decision cases" />
+            <PreviewLimit
+                preview={gate.cases}
+                message="Showing {count} of {total} release decision cases. Download the full report to see all."
+            />
         </div>
     );
 }
 
 function AttemptCounts({ counts, missing }: { counts: SuiteReport['counts']; missing?: number }) {
     const metrics = [
-        ['Passed', counts.passed],
-        ['Failed', counts.failed],
-        ['Unverified', counts.unverified],
-        ['Missing', missing],
+        [t('Passed'), counts.passed],
+        [t('Failed'), counts.failed],
+        [t('Unverified'), counts.unverified],
+        [t('Missing'), missing],
     ] as const;
     return (
         <dl className={`flex flex-wrap gap-x-4 gap-y-1 tabular-nums ${mutedClass}`}>
@@ -201,11 +221,7 @@ function AttemptCounts({ counts, missing }: { counts: SuiteReport['counts']; mis
     );
 }
 
-function PreviewLimit({ preview, label }: { preview: { rows: unknown[]; total: number }; label: string }) {
+function PreviewLimit({ preview, message }: { preview: { rows: unknown[]; total: number }; message: string }) {
     if (preview.rows.length === preview.total) return null;
-    return (
-        <p className={mutedClass}>
-            Showing {preview.rows.length} of {preview.total} {label}. Download the full report to see all.
-        </p>
-    );
+    return <p className={mutedClass}>{t(message, { count: preview.rows.length, total: preview.total })}</p>;
 }

@@ -655,6 +655,9 @@ keeps the state of its run, so build a new one for every scenario; reusing one r
 
 ## Running
 
+The admin and standalone reports support English (default) and Russian. Choose the interface language
+in the admin, or pass `--sim-locale=ru` to pytest. See [localization](docs/development/localization.md).
+
 Simulation tests call real models, so keep them out of the default run:
 
 ```toml

@@ -1,4 +1,6 @@
-import { Dropdown, Header, Main, Profile, Sidebar, Spacer } from '@fluxui-dev/react';
+import { serverMessage, t } from '@/i18n';
+import LanguagePicker from '@/components/LanguagePicker';
+import { Dropdown, Header, Main, Profile, Sidebar } from '@fluxui-dev/react';
 import {
     ArrowRightStartOnRectangleIcon,
     Bars2Icon,
@@ -21,7 +23,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
     return (
         <div className="sim-shell min-h-dvh bg-zinc-50 text-zinc-950 dark:bg-zinc-950 dark:text-zinc-100">
             <a className="sr-only focus:not-sr-only" href="#content">
-                Skip to content
+                {t('Skip to content')}
             </a>
             <Sidebar
                 sticky
@@ -35,17 +37,21 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                         logo={<span aria-hidden="true">S</span>}
                         logoClassName="rounded bg-indigo-600 text-white font-bold"
                     />
-                    <Sidebar.Collapse className="sim-collapse" tooltip="Toggle navigation" />
+                    <Sidebar.Collapse className="sim-collapse" tooltip={t('Toggle navigation')} />
                 </Sidebar.Header>
-                <Sidebar.Nav aria-label="Project navigation">
+                <Sidebar.Nav aria-label={t('Project navigation')}>
                     <Dropdown align="start">
                         <Dropdown.Trigger>
-                            <Sidebar.Item icon={FolderIcon} iconTrailing={ChevronUpDownIcon} tooltip="Choose project">
-                                {project?.name ?? 'Choose project'}
+                            <Sidebar.Item
+                                icon={FolderIcon}
+                                iconTrailing={ChevronUpDownIcon}
+                                tooltip={t('Choose project')}
+                            >
+                                {project?.name ?? t('Choose project')}
                             </Sidebar.Item>
                         </Dropdown.Trigger>
                         <Dropdown.Menu>
-                            <Dropdown.Item href="/projects">All projects</Dropdown.Item>
+                            <Dropdown.Item href="/projects">{t('All projects')}</Dropdown.Item>
                             {(projects ?? []).map((p) => (
                                 <Dropdown.Item key={p.id} href={'/projects/' + encodeURIComponent(p.slug)}>
                                     {p.name}
@@ -55,29 +61,36 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     </Dropdown>
                     {root && (
                         <>
-                            <Sidebar.Item icon={FolderIcon} href={root} tooltip={'Project · ' + project.name}>
-                                Project overview
+                            <Sidebar.Item
+                                icon={FolderIcon}
+                                href={root}
+                                tooltip={t('Project · {name}', { name: project.name })}
+                            >
+                                {t('Project overview')}
                             </Sidebar.Item>
                             <Sidebar.Item
                                 icon={ScaleIcon}
                                 href={root + '/calibration'}
-                                tooltip={'Judge reviews · ' + project.name}
+                                tooltip={t('Judge reviews · {name}', { name: project.name })}
                             >
-                                Judge reviews
+                                {t('Judge reviews')}
                             </Sidebar.Item>
                             {project.role === 'admin' && (
                                 <Sidebar.Item
                                     icon={Cog6ToothIcon}
                                     href={root + '/settings'}
-                                    tooltip={'Settings · ' + project.name}
+                                    tooltip={t('Settings · {name}', { name: project.name })}
                                 >
-                                    Settings
+                                    {t('Settings')}
                                 </Sidebar.Item>
                             )}
                         </>
                     )}
                 </Sidebar.Nav>
                 <Sidebar.Spacer />
+                <div className="hidden lg:block">
+                    <LanguagePicker />
+                </div>
                 <div className="sim-theme-picker">
                     <ThemePicker />
                 </div>
@@ -90,14 +103,19 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                     </Dropdown>
                 )}
             </Sidebar>
-            <Header className="lg:hidden">
-                <Sidebar.Toggle icon={Bars2Icon} aria-label="Open navigation" />
-                <span className="font-semibold">{project?.name ?? 'Simulhausen'}</span>
-                <Spacer />
+            <Header className="min-w-0 max-w-full gap-2 px-3 lg:hidden">
+                <Sidebar.Toggle icon={Bars2Icon} aria-label={t('Open navigation')} />
+                <span className="min-w-0 flex-1 truncate font-semibold">{project?.name ?? 'Simulhausen'}</span>
+                <LanguagePicker />
                 {user && (
                     <Dropdown>
                         <Dropdown.Trigger>
-                            <Profile name={user.name} />
+                            <Profile
+                                name={user.name}
+                                aria-label={user.name}
+                                chevron={false}
+                                className="shrink-0 [&>.truncate]:sr-only"
+                            />
                         </Dropdown.Trigger>
                         <UserMenu />
                     </Dropdown>
@@ -110,12 +128,12 @@ export default function AppLayout({ children }: { children: ReactNode }) {
                             role="status"
                             className="rounded-md border border-zinc-300 px-3 py-2 text-sm dark:border-zinc-600"
                         >
-                            {feedback}
+                            {serverMessage(feedback)}
                         </div>
                     )}
                     {messages.length > 0 && (
                         <div role="alert" className="rounded-md border border-red-400 px-3 py-2 text-sm">
-                            {[...new Set(messages)].join(' ')}
+                            {[...new Set(messages)].map(serverMessage).join(' ')}
                         </div>
                     )}
                     {children}
@@ -128,7 +146,7 @@ function UserMenu() {
     return (
         <Dropdown.Menu>
             <Dropdown.Item href="/logout" method="post" icon={ArrowRightStartOnRectangleIcon}>
-                Sign out
+                {t('Sign out')}
             </Dropdown.Item>
         </Dropdown.Menu>
     );

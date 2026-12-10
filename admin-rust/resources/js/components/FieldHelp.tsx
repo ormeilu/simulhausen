@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { useId, useState } from 'react';
 import { Tooltip } from '@fluxui-dev/react';
 
@@ -12,13 +13,13 @@ export default function FieldHelp({ label, text, example }: { label: string; tex
             content={
                 <span id={id} className="block max-w-72">
                     {text}
-                    {example && <span className="mt-1 block">Example: {example}</span>}
+                    {example && <span className="mt-1 block">{t('Example: {example}', { example })}</span>}
                 </span>
             }
         >
             <button
                 type="button"
-                aria-label={'Help for ' + label}
+                aria-label={t('Help for {label}', { label })}
                 aria-describedby={open ? id : undefined}
                 onPointerEnter={(e) => {
                     if (e.pointerType === 'mouse') setOpen(true);

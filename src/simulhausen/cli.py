@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn
 
 from simulhausen import __version__
+from simulhausen._report_locale import REPORT_LOCALES
 from simulhausen.diff import diff_reports, load_report
 from simulhausen.events import _EventFileError, event_streams
 from simulhausen.harbor.errors import ConfigError
@@ -100,18 +101,18 @@ def _cmd_play(args: argparse.Namespace) -> int:
             spec,
             target,
             model=args.model,
-            on_progress=lambda partial: write_play_outputs(args.out, partial),
+            on_progress=lambda partial: write_play_outputs(args.out, partial, locale=args.locale),
             keep_dialogue_on_cancel=True,
         )
     )
-    write_play_outputs(args.out, transcript)
+    write_play_outputs(args.out, transcript, locale=args.locale)
     _report_play(args.out, transcript)
     # Only a harness failure is a failed agent phase; an agent's own error is graded FAIL (see above).
     return EXIT_UNVERIFIED if transcript.harness_error else EXIT_OK
 
 
 def _finish_judgement(args: argparse.Namespace, judgement: Judgement) -> int:
-    reward = write_judge_outputs(args.out, judgement, args.rewards, args.warn_reward)
+    reward = write_judge_outputs(args.out, judgement, args.rewards, args.warn_reward, locale=args.locale)
     result = judgement.result
     print(f"{result.status.value.upper()} {judgement.spec.id}")
     if not result.success:
@@ -150,7 +151,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     target = resolve_target_config(spec, target_json=args.target_json, target_file=args.target_file)
 
     def played(transcript: Transcript) -> None:
-        write_play_outputs(args.out, transcript)
+        write_play_outputs(args.out, transcript, locale=args.locale)
         _report_play(args.out, transcript)
 
     judgement = asyncio.run(
@@ -158,7 +159,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             spec,
             target,
             model=args.model,
-            on_progress=lambda partial: write_play_outputs(args.out, partial),
+            on_progress=lambda partial: write_play_outputs(args.out, partial, locale=args.locale),
             on_played=played,
             keep_dialogue_on_cancel=True,
         )
@@ -206,19 +207,15 @@ def _cmd_report_diff(args: argparse.Namespace) -> int:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     outputs = (
-        (args.md, diff.to_markdown),
-        (args.comment, diff.to_comment),
+        (args.md, lambda: diff.to_markdown(locale=args.locale)),
+        (args.comment, lambda: diff.to_comment(locale=args.locale)),
         (args.json, lambda: json.dumps(diff.to_dict(), ensure_ascii=False, indent=2)),
     )
     for path, render in outputs:
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(render(), encoding="utf-8")
-    print(diff.summary())
-    for delta in diff.deltas:
-        if delta.outcome != "Unchanged":
-            note = f". {delta.basis_note}." if delta.basis_note else ""
-            print(f"  {delta.outcome}: {delta._display_name()}: {delta._result_label()}{note}")
+    print(diff.to_text(locale=args.locale))
     return EXIT_REGRESSION if args.fail_on_regression and diff.has_regressions else EXIT_OK
 
 
@@ -237,6 +234,9 @@ def _scenario_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario", required=True, type=Path, metavar="PATH", help="scenario file (.toml or .json)")
     parser.add_argument("--id", metavar="ID", help="scenario to use when the file holds several")
     parser.add_argument("--model", metavar="M", help="agno model string for the simulator and the judge")
+    parser.add_argument(
+        "--locale", choices=REPORT_LOCALES, default="en", help="language for the Markdown transcript (default: en)"
+    )
     parser.add_argument(
         "--events-dir", type=Path, metavar="DIR", help="live JSONL file directory (default: OUT/events)"
     )
@@ -280,6 +280,12 @@ def build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the detailed Markdown artifact to PATH")
     diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short evidence-free CI comment")
     diff_parser.add_argument("--json", type=Path, metavar="PATH", help="write the comparison as JSON to PATH")
+    diff_parser.add_argument(
+        "--locale",
+        choices=REPORT_LOCALES,
+        default="en",
+        help="language for human-readable comparison reports (default: en)",
+    )
     diff_parser.add_argument(
         "--tolerance",
         type=float,

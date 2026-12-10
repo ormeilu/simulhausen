@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, TypedDict
 
+from simulhausen._report_locale import ReportMessages
 from simulhausen.harbor.judge import CheckOutcome, GradedCriterion, _judgement_markdown
 from simulhausen.harbor.paths import (
     RESULT_FILE,
@@ -18,8 +19,8 @@ from simulhausen.harbor.paths import (
 from simulhausen.harbor.transcript import (
     FILTERED_TRANSCRIPT_FORMAT,
     Transcript,
+    _transcript_markdown,
     trajectory,
-    transcript_markdown,
     write_json,
     write_text,
 )
@@ -39,12 +40,12 @@ class _AttemptInput(TypedDict):
     events: dict[str, list[dict[str, Any]]]
 
 
-def export_attempt(out_dir: Path, judgement: Judgement, *, policy: EvidenceExportPolicy) -> None:
+def export_attempt(out_dir: Path, judgement: Judgement, *, policy: EvidenceExportPolicy, locale: str = "en") -> None:
     """Write a filtered attempt to a new directory. The supplied judgement stays intact."""
     redactor = policy._redactor()
     captured = _capture_attempt(judgement, {})
     _observe_attempt(redactor, captured)
-    _publish_attempt(out_dir, captured, redactor)
+    _publish_attempt(out_dir, captured, redactor, locale=locale)
 
 
 def _capture_attempt(judgement: Judgement, events: dict[str, list[dict[str, Any]]]) -> _AttemptInput:
@@ -62,19 +63,22 @@ def _observe_attempt(redactor: _Redactor, captured: _AttemptInput) -> None:
         redactor.observe(events)
 
 
-def _render_attempt_markdown(redactor: _Redactor, visible: dict[str, Any], result: dict[str, Any]) -> str:
+def _render_attempt_markdown(
+    redactor: _Redactor, visible: dict[str, Any], result: dict[str, Any], msg: ReportMessages
+) -> str:
     record = deserialize_records([result["record"]])[0]
     criteria = [
         GradedCriterion(row["number"], CriterionVerdict.model_validate(row), row["step"]) for row in result["verdicts"]
     ]
     checks = [CheckOutcome(**row) for row in result["checks"]]
-    return transcript_markdown(
-        Transcript.model_validate(visible),
-        _judgement_markdown(record.result, criteria, checks, redact=redactor.text, redact_reasoning=redactor.reasoning),
+    outcome = _judgement_markdown(
+        record.result, criteria, checks, msg, redact=redactor.text, redact_reasoning=redactor.reasoning
     )
+    return _transcript_markdown(Transcript.model_validate(visible), outcome, msg)
 
 
-def _publish_attempt(out_dir: Path, captured: _AttemptInput, redactor: _Redactor) -> None:
+def _publish_attempt(out_dir: Path, captured: _AttemptInput, redactor: _Redactor, *, locale: str) -> None:
+    msg = ReportMessages(locale)
     transcript = captured["transcript"]
     result = captured["result"]
     payloads = {RESULT_FILE: redactor.project(result)}
@@ -90,7 +94,7 @@ def _publish_attempt(out_dir: Path, captured: _AttemptInput, redactor: _Redactor
             visible["format"] = FILTERED_TRANSCRIPT_FORMAT
         payloads[TRANSCRIPT_FILE] = visible
         payloads[TRAJECTORY_FILE] = redactor.project(trajectory(Transcript.model_validate(transcript)))
-        texts[TRANSCRIPT_MARKDOWN_FILE] = _render_attempt_markdown(redactor, visible, result)
+        texts[TRANSCRIPT_MARKDOWN_FILE] = _render_attempt_markdown(redactor, visible, result, msg)
     # A fresh directory can never retain an older raw report or backup.
     if out_dir.exists() or out_dir.is_symlink():
         raise FileExistsError(out_dir)

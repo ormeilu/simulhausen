@@ -1,3 +1,4 @@
+import { getLocale, t } from '@/i18n';
 import { checkKinds, stepKinds } from '@/features/declarations/scenarioDocument.js';
 import { Button, Heading } from '@fluxui-dev/react';
 import {
@@ -9,8 +10,19 @@ import {
 } from '@fluxui-dev/react/icons';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { liveStatus, type Criterion, type Job, type TraceEvent } from './contracts';
-import { criterionTitle, recordedSnapshot } from './criteria-data';
-import { copyText, Disclosure, focusEvidence, JsonCode, mutedClass, panelClass, ReportHelp, Status } from './report-ui';
+import { recordedSnapshot } from './criteria-data';
+import {
+    copyText,
+    criterionTitle,
+    Disclosure,
+    focusEvidence,
+    JsonCode,
+    mutedClass,
+    panelClass,
+    recordCountDifference,
+    ReportHelp,
+    Status,
+} from './report-ui';
 import {
     collapseCompletedBranches,
     duration,
@@ -54,13 +66,13 @@ function checkSummary(event: TraceEvent, job: Job) {
             definition.expected.length !== observed.value.length
         ) {
             const expected = definition.expected.length;
-            return `Expected ${expected} ${expected === 1 ? 'record' : 'records'} · observed ${observed.value.length}`;
+            return recordCountDifference(expected, observed.value.length);
         }
-        return 'Recorded state differed from the expected state.';
+        return t('Recorded state differed from the expected state.');
     }
-    if (check.type === 'reply_contains') return 'The required text was missing from the evaluated replies.';
-    if (check.type === 'reply_not_contains') return 'An evaluated reply contained the forbidden text.';
-    return 'The recorded evidence failed this check.';
+    if (check.type === 'reply_contains') return t('The required text was missing from the evaluated replies.');
+    if (check.type === 'reply_not_contains') return t('An evaluated reply contained the forbidden text.');
+    return t('The recorded evidence failed this check.');
 }
 
 function eventTitle(event: TraceEvent, job: Job) {
@@ -72,19 +84,21 @@ function eventTitle(event: TraceEvent, job: Job) {
             definition,
             snapshot: result?.snapshot,
             name: result?.name ?? definition?.name,
-            label: result?.label ?? checkKinds[event.name]?.label ?? event.name,
+            label: result?.label ?? (checkKinds[event.name] ? t(checkKinds[event.name].label) : event.name),
         });
     }
-    if (event.kind === 'step') return stepKinds[event.name]?.label ?? event.name;
-    return operationLabels[event.kind]?.[event.name] ?? event.name;
+    if (event.kind === 'step' && stepKinds[event.name]) return t(stepKinds[event.name].label);
+    const label = operationLabels[event.kind]?.[event.name];
+    return label ? t(label) : event.name;
 }
 
 function kindLabel(event: TraceEvent) {
-    if (event.kind === 'step' && event.step != null) return `Step ${event.step + 1}`;
-    if (event.kind === 'check' && event.check != null) return `Check ${event.check}`;
-    if (event.kind === 'attempt') return 'Execution';
+    if (event.kind === 'step' && event.step != null) return t('Step {number}', { number: event.step + 1 });
+    if (event.kind === 'check' && event.check != null) return t('Check {number}', { number: event.check });
+    if (event.kind === 'attempt') return t('Execution');
     if (event.kind === 'http') return 'HTTP';
-    return event.kind.charAt(0).toUpperCase() + event.kind.slice(1);
+    const label = event.kind.charAt(0).toUpperCase() + event.kind.slice(1);
+    return t(label);
 }
 
 function callDetails(stream: Stream, node: TraceLine, job: Job) {
@@ -92,14 +106,22 @@ function callDetails(stream: Stream, node: TraceLine, job: Job) {
     const parent = stream.nodes.get(event.parent_id ?? '');
     const parentEvent = parent?.start ?? parent?.end;
     const facts: [string, string | number | undefined][] = [
-        ['Parent call', parentEvent ? eventTitle(parentEvent, job) : undefined],
-        ['Boundary', event.boundary],
-        ['Step', event.kind !== 'step' && event.step != null ? event.step + 1 : undefined],
-        ['Turn', event.turn],
-        ['Request attempt', event.request_attempt],
-        ['Trial', event.trial],
+        [t('Parent call'), parentEvent ? eventTitle(parentEvent, job) : undefined],
+        [t('Boundary'), event.boundary],
+        [t('Step'), event.kind !== 'step' && event.step != null ? event.step + 1 : undefined],
+        [t('Turn'), event.turn],
+        [t('Request attempt'), event.request_attempt],
+        [t('Trial'), event.trial],
     ];
     return facts.filter(([, value]) => value != null);
+}
+
+const russianDuration = new Intl.NumberFormat('ru', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+function formatDuration(seconds?: number) {
+    if (getLocale() === 'en' || seconds === undefined || !Number.isFinite(seconds)) return duration(seconds);
+    if (seconds < 1) return t('{number} ms', { number: Math.round(Math.max(0, seconds) * 1000) });
+    return t('{number} s', { number: russianDuration.format(seconds) });
 }
 
 const rowLayout =
@@ -158,13 +180,13 @@ export function RunTrace({
                 <div className="flex items-center gap-2">
                     <ListBulletIcon className="size-5 shrink-0" />
                     <Heading id={headingId} level={2} size="lg">
-                        Execution trace
+                        {t('Execution trace')}
                     </Heading>
-                    <ReportHelp label="Execution trace" topic="run.trace" />
+                    <ReportHelp label={t('Execution trace')} topic="run.trace" />
                 </div>
                 {active ? (
                     <Button type="button" variant="subtle" size="sm" onClick={jump}>
-                        Jump to active call
+                        {t('Jump to active call')}
                     </Button>
                 ) : (
                     offerCollapse &&
@@ -175,20 +197,22 @@ export function RunTrace({
                             size="sm"
                             onClick={() => setCollapse(!collapseCompleted)}
                         >
-                            {collapseCompleted ? `Show completed calls (${hiddenCount})` : 'Collapse completed calls'}
+                            {collapseCompleted
+                                ? t('Show completed calls ({count})', { count: hiddenCount })
+                                : t('Collapse completed calls')}
                         </Button>
                     )
                 )}
             </div>
             {!tree.length ? (
                 <p className={mutedClass}>
-                    {live ? 'Waiting for the runner’s first event.' : 'No calls were recorded.'}
+                    {live ? t('Waiting for the runner’s first event.') : t('No calls were recorded.')}
                 </p>
             ) : (
                 <div
                     className="max-h-[min(60vh,36rem)] overflow-auto p-0.5"
                     role="region"
-                    aria-label="Recorded calls"
+                    aria-label={t('Recorded calls')}
                     tabIndex={0}
                 >
                     {tree.map((stream, index) => {
@@ -197,19 +221,21 @@ export function RunTrace({
                         const lines = collapseCompleted && !live ? compact[index] : stream.lines;
                         return (
                             <div key={stream.key} className="min-w-0 space-y-1 not-first:mt-4">
-                                {tree.length > 1 && <Heading level={3}>Recording {index + 1}</Heading>}
+                                {tree.length > 1 && (
+                                    <Heading level={3}>{t('Recording {number}', { number: index + 1 })}</Heading>
+                                )}
                                 {timeline.end > 0 && (
                                     <div
                                         className={`${rowLayout} max-[720px]:hidden text-xs text-zinc-500 dark:text-zinc-400`}
                                         aria-hidden="true"
                                     >
-                                        <span>Operation</span>
+                                        <span>{t('Operation')}</span>
                                         <span className="flex justify-between gap-1">
                                             <span>0</span>
-                                            <span>{duration(timeline.end)}</span>
+                                            <span>{formatDuration(timeline.end)}</span>
                                         </span>
-                                        <span>Status</span>
-                                        <span className="text-right">Duration</span>
+                                        <span>{t('Status')}</span>
+                                        <span className="text-right">{t('Duration')}</span>
                                     </div>
                                 )}
                                 <ul className="divide-y divide-zinc-200 dark:divide-zinc-700">
@@ -251,7 +277,7 @@ export function RunTrace({
                                                             </strong>
                                                             {event.boundary === 'adapter' && (
                                                                 <small className="block text-zinc-600 dark:text-zinc-300">
-                                                                    Adapter boundary
+                                                                    {t('Adapter boundary')}
                                                                 </small>
                                                             )}
                                                         </span>
@@ -274,7 +300,7 @@ export function RunTrace({
                                                         <Status value={status} />
                                                     </span>
                                                     <span className="text-right font-mono text-xs whitespace-nowrap">
-                                                        {elapsed(node, now, streamLive)}
+                                                        {elapsed(node, now, streamLive, formatDuration)}
                                                     </span>
                                                 </button>
                                                 {expanded && (
@@ -309,7 +335,7 @@ export function RunTrace({
                 </div>
             )}
             {job.reason && (
-                <Disclosure label="Runner details" topic="trace.runnerDetails">
+                <Disclosure label={t('Runner details')} topic="trace.runnerDetails">
                     <p className="wrap-anywhere whitespace-pre-wrap">{job.reason}</p>
                 </Disclosure>
             )}
@@ -341,10 +367,10 @@ function CallInspection({
         const result = await copyText(json, code.current?.querySelector('code'));
         setFeedback(
             result === 'copied'
-                ? 'Copied'
+                ? t('Copied')
                 : result === 'selected'
-                  ? 'JSON selected. Use your device’s copy command.'
-                  : 'Copy the JSON from the raw view.',
+                  ? t('JSON selected. Use your device’s copy command.')
+                  : t('Copy the JSON from the raw view.'),
         );
     }
 
@@ -354,12 +380,14 @@ function CallInspection({
                 <div className="flex flex-wrap items-center gap-2">
                     {summary && <strong className="text-sm">{summary}</strong>}
                     <Button type="button" size="xs" iconTrailing={ArrowTopRightOnSquareIcon} onClick={onChoose}>
-                        {node.event.name === 'snapshot_equals' ? 'View snapshot comparison' : 'View criterion evidence'}
+                        {node.event.name === 'snapshot_equals'
+                            ? t('View snapshot comparison')
+                            : t('View criterion evidence')}
                     </Button>
                 </div>
             )}
             <div className="flex items-center justify-between gap-2">
-                <Heading level={3}>Call events</Heading>
+                <Heading level={3}>{t('Call events')}</Heading>
                 <Button
                     type="button"
                     size="xs"
@@ -372,7 +400,7 @@ function CallInspection({
                         setFeedback('');
                     }}
                 >
-                    Event JSON
+                    {t('Event JSON')}
                 </Button>
             </div>
             <div id={id} className="space-y-3">
@@ -380,40 +408,44 @@ function CallInspection({
                     <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className={mutedClass}>
-                                {records.length} {records.length === 1 ? 'event' : 'events'}
+                                {records.length === 1 ? t('1 event') : t('{count} events', { count: records.length })}
                             </span>
                             <span className={mutedClass} role="status">
                                 {feedback}
                             </span>
                             <Button type="button" size="xs" icon={ClipboardDocumentIcon} onClick={() => void copy()}>
-                                Copy JSON
+                                {t('Copy JSON')}
                             </Button>
                         </div>
                         <div ref={code}>
-                            <JsonCode source={json} label="Raw call events" />
+                            <JsonCode source={json} label={t('Raw call events')} />
                         </div>
                     </>
                 ) : (
                     <>
-                        <ol aria-label="Events recorded in this call" className="space-y-1 text-sm">
+                        <ol aria-label={t('Events recorded in this call')} className="space-y-1 text-sm">
                             {records.map((record) => (
                                 <li key={record.phase} className="flex flex-wrap items-center gap-2">
                                     <span className="size-2 rounded-full bg-zinc-400" aria-hidden="true" />
-                                    <strong>{record.phase === 'started' ? 'Started' : 'Ended'}</strong>
+                                    <strong>{record.phase === 'started' ? t('Started') : t('Ended')}</strong>
                                     <span
                                         className="font-mono text-xs"
                                         title={record.timestamp}
-                                        aria-label={'Offset from attempt start: ' + duration(record.elapsed_s)}
+                                        aria-label={t('Offset from attempt start: {time}', {
+                                            time: formatDuration(record.elapsed_s),
+                                        })}
                                     >
-                                        {Number.isFinite(record.elapsed_s) ? '+' + duration(record.elapsed_s) : '—'}
+                                        {Number.isFinite(record.elapsed_s)
+                                            ? '+' + formatDuration(record.elapsed_s)
+                                            : '—'}
                                     </span>
                                 </li>
                             ))}
                         </ol>
-                        {!node.start && <p className={mutedClass}>Start event unavailable.</p>}
+                        {!node.start && <p className={mutedClass}>{t('Start event unavailable.')}</p>}
                         {!node.end && (
                             <p className={mutedClass}>
-                                {live ? 'Waiting for the end event…' : 'No end event was recorded.'}
+                                {live ? t('Waiting for the end event…') : t('No end event was recorded.')}
                             </p>
                         )}
                         {facts.length > 0 && (

@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import DataTable from '@/components/DataTable';
 import { writeJson } from '@/features/declarations/scenarioDocument.js';
 import { Badge, Button } from '@fluxui-dev/react';
@@ -23,18 +24,18 @@ export function SnapshotPreview({
     const keys = columns ?? snapshotColumns(value) ?? [];
     if (!Array.isArray(value) || !keys.length) {
         return Array.isArray(value) && !value.length ? (
-            <p className={mutedClass}>0 records</p>
+            <p className={mutedClass}>{t('0 records')}</p>
         ) : (
             <JsonCode value={value} />
         );
     }
-    if (!value.length) return <p className={mutedClass}>0 records</p>;
+    if (!value.length) return <p className={mutedClass}>{t('0 records')}</p>;
     const rows = (value as SnapshotRow[]).map((entry, index) => ({ entry, index }));
     const mismatch = new Set(unmatched);
     return (
         <>
             <DataTable<(typeof rows)[number]>
-                label="Snapshot records"
+                labelKey="Snapshot records"
                 rows={rows}
                 rowKey={(row) => String(row.index)}
                 rowLimit={limit}
@@ -57,7 +58,7 @@ export function SnapshotPreview({
             />
             {limit && limit < rows.length ? (
                 <p className={mutedClass}>
-                    Showing {limit} of {rows.length} records
+                    {t('Showing {count} of {total} records', { count: limit, total: rows.length })}
                 </p>
             ) : null}
         </>
@@ -88,14 +89,16 @@ export function WorldSnapshot({
         const value = code.current?.querySelector('code');
         if (value) selection?.selectAllChildren(value);
         setFeedback(
-            value && selection ? 'JSON selected. Use your device’s copy command.' : 'Copy the JSON from the raw view.',
+            value && selection
+                ? t('JSON selected. Use your device’s copy command.')
+                : t('Copy the JSON from the raw view.'),
         );
         setPendingCopy(false);
     }, [pendingCopy]);
 
     async function copy() {
         const result = await copyText(json, code.current?.querySelector('code'));
-        if (result === 'copied') setFeedback('JSON copied.');
+        if (result === 'copied') setFeedback(t('JSON copied.'));
         else {
             setRaw(true);
             setPendingCopy(true);
@@ -116,7 +119,7 @@ export function WorldSnapshot({
                     </h3>
                     {snapshot.reader && <p className={mutedClass}>{snapshot.reader}</p>}
                 </div>
-                <Badge size="sm">Step {snapshot.step + 1}</Badge>
+                <Badge size="sm">{t('Step {number}', { number: snapshot.step + 1 })}</Badge>
             </header>
             {canPreview && !raw && <SnapshotPreview value={snapshot.value} columns={columns} limit={50} />}
             <div id={rawId} ref={code} hidden={canPreview && !raw}>
@@ -132,11 +135,11 @@ export function WorldSnapshot({
                         aria-controls={rawId}
                         onClick={() => setRaw(!raw)}
                     >
-                        {raw ? 'Hide raw JSON' : 'Raw JSON'}
+                        {raw ? t('Hide raw JSON') : t('Raw JSON')}
                     </Button>
                 )}
                 <Button type="button" size="xs" icon={ClipboardDocumentIcon} onClick={() => void copy()}>
-                    Copy JSON
+                    {t('Copy JSON')}
                 </Button>
                 <span className={mutedClass} role="status">
                     {feedback}

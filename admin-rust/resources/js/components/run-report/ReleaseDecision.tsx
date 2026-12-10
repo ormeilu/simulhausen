@@ -1,20 +1,20 @@
+import { getLocale, t } from '@/i18n';
 import { Heading } from '@fluxui-dev/react';
 import { Link } from '@inertiajs/react';
 import type { Job, Run } from './contracts';
-import { linkClass, mutedClass, panelClass, ReportHelp, Status } from './report-ui';
-
-const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 });
+import { gateReason, linkClass, mutedClass, panelClass, ReportHelp, Status } from './report-ui';
 
 export function ReleaseDecision({ gate, jobs, path }: { gate: NonNullable<Run['gate']>; jobs: Job[]; path: string }) {
+    const percent = new Intl.NumberFormat(getLocale(), { style: 'percent', maximumFractionDigits: 2 });
     const metrics = [
         {
-            label: 'Scenarios with enough verified attempts',
+            label: t('Scenarios with enough verified attempts'),
             count: gate.verified,
             total: gate.total,
             minimum: gate.min_verification,
         },
         {
-            label: 'Verified ordinary scenarios that passed',
+            label: t('Verified ordinary scenarios that passed'),
             count: gate.ordinary_passed,
             total: gate.ordinary_verified,
             minimum: gate.fail_below,
@@ -26,16 +26,16 @@ export function ReleaseDecision({ gate, jobs, path }: { gate: NonNullable<Run['g
             <header className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1">
                     <Heading level={2} size="lg" id="gate-heading">
-                        Release decision
+                        {t('Release decision')}
                     </Heading>
-                    <ReportHelp label="Release decision" topic="report.release" />
+                    <ReportHelp label={t('Release decision')} topic="report.release" />
                 </div>
                 <Status value={gate.status} />
             </header>
             {gate.reasons?.length ? (
                 <ul className="list-disc space-y-1 ps-5">
                     {gate.reasons.map((reason, i) => (
-                        <li key={i}>{reason}</li>
+                        <li key={i}>{gateReason(reason)}</li>
                     ))}
                 </ul>
             ) : null}
@@ -49,7 +49,9 @@ export function ReleaseDecision({ gate, jobs, path }: { gate: NonNullable<Run['g
                             </strong>
                             {total > 0 && <span className="ms-2">{percent.format(count / total)}</span>}
                             {minimum != null && (
-                                <span className={mutedClass + ' ms-2'}>Minimum {percent.format(minimum)}</span>
+                                <span className={mutedClass + ' ms-2'}>
+                                    {t('Minimum {percent}', { percent: percent.format(minimum) })}
+                                </span>
                             )}
                         </dd>
                     </div>
@@ -57,7 +59,7 @@ export function ReleaseDecision({ gate, jobs, path }: { gate: NonNullable<Run['g
             </dl>
             {issues.length > 0 && (
                 <ul
-                    aria-label="Scenarios to inspect"
+                    aria-label={t('Scenarios to inspect')}
                     className="max-h-44 overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-700"
                 >
                     {issues.map((item) => {
@@ -68,13 +70,13 @@ export function ReleaseDecision({ gate, jobs, path }: { gate: NonNullable<Run['g
                             <li key={item.case_id} className="flex flex-wrap items-center gap-2 py-1.5">
                                 <Status value={item.status} />
                                 <span className="wrap-anywhere">{item.scenario_id}</span>
-                                {item.critical && <span className={mutedClass}>Critical</span>}
+                                {item.critical && <span className={mutedClass}>{t('Critical')}</span>}
                                 {attempt && (
                                     <Link
                                         className={linkClass}
                                         href={path + '?' + new URLSearchParams({ attempt: attempt.id })}
                                     >
-                                        Inspect attempt {attempt.attempt ?? 1}
+                                        {t('Inspect attempt {number}', { number: attempt.attempt ?? 1 })}
                                     </Link>
                                 )}
                             </li>

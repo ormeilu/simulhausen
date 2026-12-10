@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { Button, Callout, Heading, Input } from '@fluxui-dev/react';
 import { useRef, useState, type ReactNode } from 'react';
 
@@ -39,11 +40,11 @@ export function SecretBox({
     async function copy() {
         try {
             await navigator.clipboard.writeText(value);
-            setCopyStatus('Copied.');
+            setCopyStatus(t('Copied.'));
         } catch {
             input.current?.focus();
             input.current?.select();
-            setCopyStatus('Selected. Use your browser to copy it.');
+            setCopyStatus(t('Selected. Use your browser to copy it.'));
         }
     }
     return (
@@ -58,10 +59,10 @@ export function SecretBox({
                     className="min-w-0 flex-1 font-mono"
                 />
                 <Button type="button" onClick={copy}>
-                    Copy
+                    {t('Copy')}
                 </Button>
                 <Button type="button" variant="ghost" onClick={onClose}>
-                    Dismiss
+                    {t('Dismiss')}
                 </Button>
             </div>
             {copyStatus && (
@@ -102,7 +103,7 @@ export function ConfirmAction({
                     {label}
                 </Button>
                 <Button type="button" size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-                    Cancel
+                    {t('Cancel')}
                 </Button>
             </div>
         </div>

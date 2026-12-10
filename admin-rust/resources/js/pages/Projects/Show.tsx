@@ -1,3 +1,4 @@
+import { getLocale, serverMessage, t } from '@/i18n';
 import { Badge, Button, Card, Heading, Input, Select, Text } from '@fluxui-dev/react';
 import { PlusIcon } from '@fluxui-dev/react/icons';
 import { Head, Link, router } from '@inertiajs/react';
@@ -40,8 +41,23 @@ const runStatuses = [
     { label: 'Warning', tone: 'warn', statuses: ['warn'] },
     { label: 'In progress', tone: 'running', statuses: ['queued', 'running', 'pending'] },
 ];
-const statusColors = { pass: 'green', fail: 'red', unverified: 'amber', warn: 'amber', running: 'blue' } as const;
-const operationNames: Record<string, string> = { execute: 'New run', repeat: 'Repeat', regrade: 'Regrade' };
+const statusColors = {
+    pass: 'green',
+    fail: 'red',
+    unverified: 'amber',
+    warn: 'amber',
+    running: 'blue',
+} as const;
+const liveStatusNames: Record<string, string> = {
+    queued: 'Queued',
+    running: 'In progress',
+    pending: 'Pending',
+};
+const operationNames: Record<string, string> = {
+    execute: 'New run',
+    repeat: 'Repeat',
+    regrade: 'Regrade evidence',
+};
 
 export default function Show({ project, scenarios, runs, runPages, runSort, environments, suites }: Props) {
     const base = projectPath(project);
@@ -56,7 +72,7 @@ export default function Show({ project, scenarios, runs, runPages, runSort, envi
                 <header className="flex flex-wrap items-end justify-between gap-3">
                     <div>
                         <Link className="text-sm underline underline-offset-2" href="/projects">
-                            Projects
+                            {t('Projects')}
                         </Link>
                         <Heading level={1} size="xl" className="mt-1">
                             {project.name}
@@ -72,25 +88,25 @@ export default function Show({ project, scenarios, runs, runPages, runSort, envi
                                     setCreating(true);
                                 }}
                             >
-                                Create scenario
+                                {t('Create scenario')}
                             </Button>
                             <StartRun base={base} environments={environments} scenarios={scenarios} suites={suites} />
                         </div>
                     )}
                 </header>
                 <nav
-                    aria-label="Project sections"
+                    aria-label={t('Project sections')}
                     className="flex flex-wrap gap-2 border-b border-zinc-200 pb-2 dark:border-zinc-700"
                 >
                     {(['Runs', 'Scenarios', 'Suites'] as const).map((section) => (
                         <Button
-                            key={section}
+                            key={t(section)}
                             type="button"
                             variant={active === section ? 'filled' : 'ghost'}
                             aria-pressed={active === section}
                             onClick={() => setActive(section)}
                         >
-                            {section}
+                            {t(section)}
                         </Button>
                     ))}
                 </nav>
@@ -139,7 +155,10 @@ function RunHistory({
 }) {
     const [filter, setFilter] = useState('all');
     const counts = runStatuses
-        .map((group) => ({ ...group, count: runs.filter((run) => group.statuses.includes(run.status)).length }))
+        .map((group) => ({
+            ...group,
+            count: runs.filter((run) => group.statuses.includes(run.status)).length,
+        }))
         .filter((group) => group.count || group.tone === filter);
     const group = runStatuses.find((group) => group.tone === filter);
     const visible = group ? runs.filter((run) => group.statuses.includes(run.status)) : runs;
@@ -149,17 +168,22 @@ function RunHistory({
             <header className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                     <Heading level={2} size="lg">
-                        Run history
+                        {t('Run history')}
                     </Heading>
                     <Text size="sm" aria-live="polite">
-                        {filter === 'all' ? visible.length : `${visible.length} of ${runs.length}`} on this page
+                        {filter === 'all'
+                            ? t('{count} on this page', { count: visible.length.toLocaleString(getLocale()) })
+                            : t('{count} of {total} on this page', {
+                                  count: visible.length.toLocaleString(getLocale()),
+                                  total: runs.length.toLocaleString(getLocale()),
+                              })}
                     </Text>
                 </div>
                 {!!counts.length && (
                     <div
                         className="flex flex-wrap items-center gap-2"
                         role="group"
-                        aria-label="Filter runs on this page"
+                        aria-label={t('Filter runs on this page')}
                     >
                         <Button
                             type="button"
@@ -168,7 +192,7 @@ function RunHistory({
                             aria-pressed={filter === 'all'}
                             onClick={() => setFilter('all')}
                         >
-                            All
+                            {t('All')}
                         </Button>
                         {counts.map((entry) => (
                             <Button
@@ -179,16 +203,17 @@ function RunHistory({
                                 aria-pressed={filter === entry.tone}
                                 onClick={() => setFilter(entry.tone)}
                             >
-                                {entry.label} <span className="tabular-nums">{entry.count}</span>
+                                {t(entry.label)}{' '}
+                                <span className="tabular-nums">{entry.count.toLocaleString(getLocale())}</span>
                             </Button>
                         ))}
-                        <FieldHelp label="Run statuses" help="project.history.status" />
+                        <FieldHelp label={t('Run statuses')} help="project.history.status" />
                     </div>
                 )}
             </header>
             {!!runs.length && (
                 <DataTable
-                    label="Run history"
+                    labelKey="Run history"
                     rows={visible}
                     rowKey={(run) => run.id}
                     sort={runSort}
@@ -202,7 +227,7 @@ function RunHistory({
                     columns={[
                         {
                             key: 'name',
-                            label: 'Run',
+                            label: t('Run'),
                             minWidth: 200,
                             value: (run) => run.name || run.id.slice(0, 8),
                             render: (run) => (
@@ -213,55 +238,55 @@ function RunHistory({
                                     {(run.operation || run.name) && (
                                         <Text size="sm">
                                             {[
-                                                run.operation && (operationNames[run.operation] || run.operation),
+                                                run.operation && t(operationNames[run.operation] ?? run.operation),
                                                 run.name && run.id.slice(0, 8),
                                             ]
                                                 .filter(Boolean)
                                                 .join(' · ')}
                                         </Text>
                                     )}
-                                    {run.triage && <Text size="sm">{run.triage}</Text>}
+                                    {run.triage && <Text size="sm">{serverMessage(run.triage)}</Text>}
                                 </div>
                             ),
                         },
                         {
                             key: 'status',
-                            label: 'Status',
+                            label: t('Status'),
                             minWidth: 104,
                             value: (run) => run.status,
                             render: (run) => {
-                                const tone = runStatuses.find((group) => group.statuses.includes(run.status))?.tone;
+                                const status = runStatuses.find((group) => group.statuses.includes(run.status));
                                 return (
-                                    <Badge size="sm" color={statusColors[tone as keyof typeof statusColors]}>
-                                        {run.status}
+                                    <Badge size="sm" color={statusColors[status?.tone as keyof typeof statusColors]}>
+                                        {t(liveStatusNames[run.status] ?? status?.label ?? run.status)}
                                     </Badge>
                                 );
                             },
                         },
                         {
                             key: 'environment',
-                            label: 'Environment',
+                            label: t('Environment'),
                             minWidth: 130,
                             value: (run) => run.environment,
                             render: (run) => environmentNames.get(run.environment ?? '') || run.environment || '—',
                         },
                         {
                             key: 'created',
-                            label: 'Created',
+                            label: t('Created'),
                             minWidth: 155,
                             value: (run) => run.created_at,
                             render: (run) => (
                                 <time className="tabular-nums" dateTime={run.created_at}>
-                                    {timestamp(run.created_at)}
+                                    {timestamp(run.created_at, getLocale())}
                                 </time>
                             ),
                         },
                     ]}
                 />
             )}
-            {!visible.length && <Text>{runs.length ? 'No runs match this filter.' : 'No runs yet.'}</Text>}
+            {!visible.length && <Text>{runs.length ? t('No runs match this filter.') : t('No runs yet.')}</Text>}
             {(runPages?.previous || runPages?.next) && (
-                <nav className="flex flex-wrap gap-4 text-sm" aria-label="Run history pagination">
+                <nav className="flex flex-wrap gap-4 text-sm" aria-label={t('Run history pagination')}>
                     {runPages.previous && (
                         <Link
                             preserveState
@@ -269,7 +294,7 @@ function RunHistory({
                             className="underline underline-offset-2"
                             href={runPages.previous}
                         >
-                            {runSort ? 'Previous page' : 'Newer runs'}
+                            {runSort ? t('Previous page') : t('Newer runs')}
                         </Link>
                     )}
                     {runPages.next && (
@@ -279,7 +304,7 @@ function RunHistory({
                             className="underline underline-offset-2"
                             href={runPages.next}
                         >
-                            {runSort ? 'Next page' : 'Older runs'}
+                            {runSort ? t('Next page') : t('Older runs')}
                         </Link>
                     )}
                 </nav>
@@ -295,13 +320,13 @@ function CompareRuns({ base, runs }: { base: string; runs: RunSummary[] }) {
     function runOptions(excluded?: string) {
         return runs.map((run) => (
             <option key={run.id} value={run.id} disabled={run.id === excluded}>
-                {run.name || run.id} · {timestamp(run.created_at)} · {run.id.slice(0, 8)}
+                {run.name || run.id} · {timestamp(run.created_at, getLocale())} · {run.id.slice(0, 8)}
             </option>
         ));
     }
     return (
         <details className="border-t border-zinc-200 pt-3 dark:border-zinc-700">
-            <summary className="cursor-pointer font-medium">Compare two runs</summary>
+            <summary className="cursor-pointer font-medium">{t('Compare two runs')}</summary>
             <form
                 className="mt-4 flex flex-wrap items-end gap-3"
                 onSubmit={(event) => {
@@ -309,26 +334,26 @@ function CompareRuns({ base, runs }: { base: string; runs: RunSummary[] }) {
                     router.get(base + '/compare', { left, right });
                 }}
             >
-                <Field label="Baseline" help="project.compare.baseline">
+                <Field label={t('Baseline')} help="project.compare.baseline">
                     {(id) => (
                         <Select
                             id={id}
                             value={left}
                             required
-                            placeholder="Select a run"
+                            placeholder={t('Select a run')}
                             onChange={(event) => setLeft(event.target.value)}
                         >
                             {runOptions(right)}
                         </Select>
                     )}
                 </Field>
-                <Field label="Compare with" help="project.compare.candidate">
+                <Field label={t('Compare with')} help="project.compare.candidate">
                     {(id) => (
                         <Select
                             id={id}
                             value={right}
                             required
-                            placeholder="Select a run"
+                            placeholder={t('Select a run')}
                             onChange={(event) => setRight(event.target.value)}
                         >
                             {runOptions(left)}
@@ -336,7 +361,7 @@ function CompareRuns({ base, runs }: { base: string; runs: RunSummary[] }) {
                     )}
                 </Field>
                 <Button type="submit" disabled={!left || !right || left === right}>
-                    Compare
+                    {t('Compare')}
                 </Button>
             </form>
         </details>
@@ -356,14 +381,18 @@ function ScenarioLibrary({ base, scenarios }: { base: string; scenarios: Scenari
             <header className="flex flex-wrap items-end justify-between gap-3">
                 <div>
                     <Heading level={2} size="lg">
-                        Scenario library
+                        {t('Scenario library')}
                     </Heading>
                     <Text size="sm" aria-live="polite">
-                        {lookup ? `${visible.length} of ${scenarios.length}` : scenarios.length}{' '}
-                        {scenarios.length === 1 ? 'scenario' : 'scenarios'}
+                        {lookup
+                            ? t('Scenarios: {count} of {total}', {
+                                  count: visible.length.toLocaleString(getLocale()),
+                                  total: scenarios.length.toLocaleString(getLocale()),
+                              })
+                            : t('Scenarios: {count}', { count: scenarios.length.toLocaleString(getLocale()) })}
                     </Text>
                 </div>
-                <Field label="Search scenarios" help="project.search">
+                <Field label={t('Search scenarios')} help="project.search">
                     {(id) => (
                         <Input
                             id={id}
@@ -376,13 +405,13 @@ function ScenarioLibrary({ base, scenarios }: { base: string; scenarios: Scenari
             </header>
             {visible.length ? (
                 <DataTable
-                    label="Scenario library"
+                    labelKey="Scenario library"
                     rows={visible}
                     rowKey={(scenario) => scenario.id}
                     columns={[
                         {
                             key: 'name',
-                            label: 'Scenario',
+                            label: t('Scenario'),
                             minWidth: 210,
                             value: (scenario) => scenario.name,
                             render: (scenario) => (
@@ -401,19 +430,19 @@ function ScenarioLibrary({ base, scenarios }: { base: string; scenarios: Scenari
                         },
                         {
                             key: 'source',
-                            label: 'Source',
+                            label: t('Scenario source'),
                             value: (scenario) => scenarioSourceLabel(scenario.source),
                             render: (scenario) => <Badge size="sm">{scenarioSourceLabel(scenario.source)}</Badge>,
                         },
                         {
                             key: 'publication',
-                            label: 'Publication',
-                            value: (scenario) => (scenario.latest_revision_id ? 'Published' : 'Draft only'),
+                            label: t('Publication'),
+                            value: (scenario) => (scenario.latest_revision_id ? t('Published') : t('Draft only')),
                         },
                     ]}
                 />
             ) : (
-                <Text>{lookup ? 'No matching scenarios.' : 'No scenarios yet.'}</Text>
+                <Text>{lookup ? t('No matching scenarios.') : t('No scenarios yet.')}</Text>
             )}
         </Card>
     );

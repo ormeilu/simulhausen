@@ -1,4 +1,6 @@
+import { t } from '@/i18n';
 import { Checkbox, Input, Select, Textarea } from '@fluxui-dev/react';
+import { declarationError } from './declarationError';
 import { Field } from './Fields';
 import { isTable, readJson, writeJson, type FieldSpec } from './scenarioDocument.js';
 
@@ -36,7 +38,7 @@ export default function EditorField({
     if (field.type === 'json') {
         return (
             <JsonField
-                label={label}
+                label={t(label)}
                 help={help}
                 value={value === undefined ? field.empty : value}
                 disabled={disabled}
@@ -49,7 +51,7 @@ export default function EditorField({
     }
     if (field.type === 'checkbox') {
         return (
-            <Field label={label} help={help} checkbox>
+            <Field label={t(label)} help={help} checkbox>
                 {(id) => <Checkbox id={id} disabled={disabled} checked={value === true} onCheckedChange={update} />}
             </Field>
         );
@@ -63,7 +65,7 @@ export default function EditorField({
     }
 
     return (
-        <Field label={label} help={help}>
+        <Field label={t(label)} help={help}>
             {(id) => {
                 if (field.type === 'textarea' || field.type === 'lines') {
                     return (
@@ -88,7 +90,7 @@ export default function EditorField({
                             {!Object.hasOwn(choices, current) && <option value={current}>{current}</option>}
                             {Object.entries(choices).map(([key, label]) => (
                                 <option key={key} value={key}>
-                                    {label}
+                                    {t(label)}
                                 </option>
                             ))}
                         </Select>
@@ -139,7 +141,7 @@ export function JsonField({
             parsed = readJson(text);
             if (table && !isTable(parsed)) throw new Error('Enter a JSON object.');
         } catch (problem) {
-            onDraft({ text, error: problem instanceof Error ? problem.message : 'The JSON could not be read.' });
+            onDraft({ text, error: declarationError(problem, 'The JSON could not be read.') });
             return;
         }
         onDraft({ text });

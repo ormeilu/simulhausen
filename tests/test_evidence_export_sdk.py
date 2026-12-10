@@ -25,7 +25,7 @@ async def test_sdk_bundles_filter_the_supplied_attempt_without_mutating_it(
 
     out = tmp_path / "attempt"
     policy = EvidenceExportPolicy.load(EXAMPLE / "policy.toml")
-    export_attempt(out, judgement, policy=policy)
+    export_attempt(out, judgement, policy=policy, locale="ru")
 
     transcript = (out / "transcript.json").read_text()
     assert "retained ledger entry" in transcript
@@ -33,6 +33,9 @@ async def test_sdk_bundles_filter_the_supplied_attempt_without_mutating_it(
     assert json.loads(transcript)["format"] == "simulhausen-filtered-transcript/1"
     assert judgement.transcript.model_dump_json() == original
     assert "synthetic-" in original
+    markdown = (out / "transcript.md").read_text(encoding="utf-8")
+    assert "## Результат: FAIL" in markdown
+    assert "synthetic-" not in markdown
     with pytest.raises(FileExistsError):
         export_attempt(out, judgement, policy=policy)
     assert (out / "transcript.json").read_text() == transcript

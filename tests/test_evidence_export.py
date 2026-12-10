@@ -29,10 +29,15 @@ def project(pytester: pytest.Pytester) -> pytest.Pytester:
     return pytester
 
 
-def test_downloaded_pytest_exports_and_regrade(project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("locale", "outcome", "case"), [("en", "Outcome", "Case"), ("ru", "Результат", "Сценарий")])
+def test_downloaded_pytest_exports_and_regrade(
+    project: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, locale: str, outcome: str, case: str
+) -> None:
     monkeypatch.setenv("CI_JOB_URL", "https://gitlab.example/jobs/42")
     monkeypatch.setenv("CI_PROJECT_DIR", str(project.path))
-    completed = project.runpytest_subprocess(*FLAGS, "--sim-trials=2", "--sim-report-evidence")
+    completed = project.runpytest_subprocess(
+        *FLAGS, "--sim-trials=2", "--sim-report-evidence", f"--sim-locale={locale}"
+    )
     assert completed.ret == pytest.ExitCode.OK
     archive = Path(shutil.make_archive(str(project.path / "retained"), "zip", project.path / "shared"))
     downloaded = project.path / "downloaded"
@@ -86,7 +91,9 @@ def test_downloaded_pytest_exports_and_regrade(project: pytest.Pytester, monkeyp
         assert {event["attempt_id"] for event in events} == {attempt["attempt_id"]}
         assert {event["phase"] for event in events} == {"started", "ended"}
         assert {"lookup_ledger", "[omitted]"} <= {event["name"] for event in events}
-        assert "Look up the billing ledger." in (folder / "transcript.md").read_text()
+        markdown = (folder / "transcript.md").read_text(encoding="utf-8")
+        assert f"## {outcome}: FAIL" in markdown
+        assert "Look up the billing ledger." in markdown
 
     for name in seen:
         raw = (downloaded / name).read_bytes()
@@ -97,7 +104,7 @@ def test_downloaded_pytest_exports_and_regrade(project: pytest.Pytester, monkeyp
         assert not any(part.startswith(".") for part in name.parts)
 
     comment = (downloaded / "note.md").read_text()
-    assert "2 FAIL" in comment and "Case 1" in comment
+    assert "2 FAIL" in comment and f"{case} 1" in comment
     assert "Billing history" not in comment
     assert "/artifacts/browse/shared/attempts/" in comment
 

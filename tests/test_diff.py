@@ -231,6 +231,47 @@ def test_cli_writes_the_comparison_and_reports_regressions(tmp_path: Path, capsy
     assert main(["report", "diff", str(base), str(base), "--fail-on-regression"]) == EXIT_OK
 
 
+def test_cli_locale_translates_human_comparisons_and_keeps_machine_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base = _write(tmp_path / "base.json", _report(_scenario("Scenario", total_time=1.5, usage={"total_tokens": 1234})))
+    head = _write(
+        tmp_path / "head.json",
+        _report(
+            _scenario(
+                "Scenario",
+                "fail",
+                verdicts=[{"criterion": "Ask for the order", "status": "failed"}],
+                total_time=3,
+                usage={"total_tokens": 2456},
+            )
+        ),
+    )
+    markdown, comment = tmp_path / "full.md", tmp_path / "comment.md"
+    machine_en, machine_ru = tmp_path / "en.json", tmp_path / "ru.json"
+    cli = ["report", "diff", str(base), str(head), "--fail-on-regression"]
+    assert main([*cli, "--json", str(machine_en)]) == EXIT_REGRESSION
+    assert "pass rate 100% -> 0%" in capsys.readouterr().out
+
+    assert (
+        main([*cli, "--locale", "ru", "--md", str(markdown), "--comment", str(comment), "--json", str(machine_ru)])
+        == EXIT_REGRESSION
+    )
+
+    terminal = capsys.readouterr().out
+    assert "доля успешных 100% -> 0%; начали падать: 1" in terminal
+    assert "Начали падать: Scenario: PASS → FAIL." in terminal
+    assert "Неизвестны условия проверки: сценарий, критерии, судья, входные данные." in terminal
+    full = markdown.read_text(encoding="utf-8")
+    assert "критерий не соблюдён: Ask for the order" in full
+    assert "| Токены агента | 1\u202f234 | 2\u202f456 | +1\u202f222 |" in full
+    assert "| Время | 1,5 с | 3,0 с | +1,5 с |" in full  # noqa: RUF001
+    note = comment.read_text(encoding="utf-8")
+    assert "### Сравнение с базовым запуском" in note  # noqa: RUF001
+    assert "Ask for the order" not in note
+    assert machine_en.read_bytes() == machine_ru.read_bytes()
+
+
 def test_cli_reports_a_bad_file_as_a_usage_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base = _write(tmp_path / "base.json", _report())
 
@@ -238,6 +279,21 @@ def test_cli_reports_a_bad_file_as_a_usage_error(tmp_path: Path, capsys: pytest.
     assert "cannot read the report" in capsys.readouterr().err
     assert main(["report", "diff", str(base), str(base), "--tolerance", "2"]) == EXIT_USAGE
     assert "tolerance must be" in capsys.readouterr().err
+
+
+def test_russian_diff_preserves_custom_metadata_that_matches_catalog_keys() -> None:
+    comparison = diff_reports(_report(_scenario("a")), _report(_scenario("a", "fail")))
+    comparison.head_gate = "fail"
+    comparison.head_gate_reasons = ("Summary",)
+    [delta] = comparison.deltas
+    delta.head_gate = "fail"
+    delta.gate_reason = "Scenario"
+    delta.basis = {"Summary": "unknown"}
+
+    text = comparison.to_markdown(locale="ru")
+    assert "\nSummary\n" in text
+    assert "(проверка набора: FAIL, Scenario)" in text
+    assert "Неизвестны условия проверки: Summary." in text
 
 
 _PROVENANCE = dict.fromkeys(

@@ -324,6 +324,19 @@ def test_markdown_shows_the_dialogue_tools_checkpoints_and_outcome() -> None:
     assert "**Agent (injected by the script)**\n\nyou're welcome" in transcript_markdown(_transcript(injected=[3]))
 
 
+def test_russian_transcript_markdown_preserves_dialogue_and_supplied_outcome() -> None:
+    transcript = _transcript(error="RuntimeError: boom", harness_error=True, injected=[3])
+    text = transcript_markdown(transcript, "## Custom outcome\n", locale="ru")
+
+    assert text.startswith("# refund: duplicated charge\n\nCharged twice.\n")
+    assert "- Реплик: 2, причина остановки: `script_end`" in text
+    assert "- Время: 3,5 с (агент: 1,2 с)" in text  # noqa: RUF001
+    assert "- Сбой системы тестирования: RuntimeError: boom" in text
+    assert "## Custom outcome\n\n## Диалог" in text
+    assert "**Агент (добавлено скриптом)**\n\nyou're welcome" in text
+    assert "> точка проверки: script[2] (check)" in text
+
+
 def test_markdown_of_an_empty_dialogue() -> None:
     transcript = build_transcript(
         None,

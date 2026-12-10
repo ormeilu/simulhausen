@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { Button, Heading, Input, Text } from '@fluxui-dev/react';
 import { Form, Head } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
@@ -54,12 +55,12 @@ export default function Settings({
 
     return (
         <AppLayout>
-            <Head title={`Settings · ${project.name}`} />
+            <Head title={t('Settings · {project}', { project: project.name })} />
             <Heading level={1} size="xl">
-                Project settings
+                {t('Project settings')}
             </Heading>
             <nav
-                aria-label="Settings sections"
+                aria-label={t('Settings sections')}
                 className="flex flex-wrap gap-5 border-b border-zinc-200 dark:border-zinc-800"
             >
                 {Object.entries(sections).map(([id, title]) => (
@@ -69,7 +70,7 @@ export default function Settings({
                         aria-current={section === id ? 'location' : undefined}
                         className="border-b-2 border-transparent px-1 py-2 text-sm font-medium text-zinc-600 hover:text-zinc-950 aria-[current=location]:border-accent aria-[current=location]:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 dark:aria-[current=location]:text-zinc-100"
                     >
-                        {title}
+                        {t(title)}
                     </a>
                 ))}
             </nav>
@@ -96,10 +97,10 @@ function GitSources({ path, sources }: { path: string; sources: GitSource[] }) {
     const [adding, setAdding] = useState(false);
     return (
         <SettingsSection
-            title="Git sources"
+            title={t('Git sources')}
             action={
                 <Button type="button" onClick={() => setAdding(!adding)}>
-                    {adding ? 'Cancel' : 'Register source'}
+                    {adding ? t('Cancel') : t('Register source')}
                 </Button>
             }
         >
@@ -113,15 +114,17 @@ function GitSources({ path, sources }: { path: string; sources: GitSource[] }) {
                 >
                     {({ processing }) => (
                         <>
-                            <Input name="name" label="Name" autoFocus maxLength={255} required />
+                            <Input name="name" label={t('Name')} autoFocus maxLength={255} required />
                             <FieldHelp
-                                label="Repository"
-                                text="Use the Git repository address runners and imports recognize for this source."
+                                label={t('Repository')}
+                                text={t(
+                                    'Use the Git repository address runners and imports recognize for this source.',
+                                )}
                                 example="git@example.com:team/scenarios.git"
                             />
-                            <Input name="repository" aria-label="Repository" maxLength={1000} required />
+                            <Input name="repository" aria-label={t('Repository')} maxLength={1000} required />
                             <Button type="submit" variant="primary" disabled={processing}>
-                                Register source
+                                {t('Register source')}
                             </Button>
                         </>
                     )}
@@ -129,16 +132,21 @@ function GitSources({ path, sources }: { path: string; sources: GitSource[] }) {
             )}
             {sources.length ? (
                 <DataTable
-                    label="Git sources"
+                    labelKey="Git sources"
                     rows={sources}
                     rowKey={(row) => row.id}
                     columns={[
-                        { key: 'name', label: 'Name', value: (row) => row.name, minWidth: 140 },
-                        { key: 'repository', label: 'Repository', value: (row) => row.repository, minWidth: 200 },
+                        { key: 'name', label: t('Name'), value: (row) => row.name, minWidth: 140 },
+                        {
+                            key: 'repository',
+                            label: t('Repository'),
+                            value: (row) => row.repository,
+                            minWidth: 200,
+                        },
                     ]}
                 />
             ) : (
-                <Text>No Git sources registered.</Text>
+                <Text>{t('No Git sources registered.')}</Text>
             )}
         </SettingsSection>
     );

@@ -25,6 +25,7 @@ from agno.models.message import MessageReferences
 from agno.models.response import ToolExecution
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, ValidationError, model_validator
 
+from simulhausen._report_locale import ReportMessages
 from simulhausen.harbor.paths import TRAJECTORY_FILE, TRANSCRIPT_FILE, TRANSCRIPT_MARKDOWN_FILE
 from simulhausen.harbor.spec import WaitConditionSpec  # noqa: TC001 - Pydantic evaluates this annotation
 from simulhausen.types import AdapterCapabilities, ScenarioState
@@ -430,25 +431,33 @@ def trajectory(transcript: Transcript) -> dict[str, Any]:
 # -- markdown ------------------------------------------------------------------
 
 
-def transcript_markdown(transcript: Transcript, outcome: str | None = None) -> str:
+def transcript_markdown(transcript: Transcript, outcome: str | None = None, *, locale: str = "en") -> str:
     """The dialogue for people; ``outcome`` (markdown, e.g. the verdicts) goes above it."""
+    return _transcript_markdown(transcript, outcome, ReportMessages(locale))
+
+
+def _transcript_markdown(transcript: Transcript, outcome: str | None, msg: ReportMessages) -> str:
     scenario = transcript.scenario
     lines = [
         f"# {scenario.name}",
         "",
         scenario.description,
         "",
-        f"- Scenario: `{scenario.id}`",
-        f"- Turns: {transcript.turns}, stop reason: `{transcript.stop_reason}`",
-        f"- Time: {transcript.total_time:.1f}s ({transcript.agent_time:.1f}s in the agent)",
+        f"- {msg('Scenario')}: `{scenario.id}`",
+        "- " + msg("Turns: {turns}, stop reason: `{reason}`", turns=transcript.turns, reason=transcript.stop_reason),
+        "- "
+        + msg(
+            "Time: {total:.1f}s ({agent:.1f}s in the agent)", total=transcript.total_time, agent=transcript.agent_time
+        ),
     ]
     if transcript.error:
-        lines.append(f"- Error{' (harness)' if transcript.harness_error else ''}: {transcript.error}")
+        error = msg("Error (harness)") if transcript.harness_error else msg("Error")
+        lines.append(f"- {error}: {transcript.error}")
     if outcome:
         lines += ["", outcome.rstrip()]
-    lines += ["", "## Dialogue", ""]
+    lines += ["", "## " + msg("Dialogue"), ""]
     if not transcript.messages:
-        lines += ["_No messages were recorded._", ""]
+        lines += [f"_{msg('No messages were recorded.')}_", ""]
     turns = {turn.message_index: turn for turn in transcript.agent_turns}
     injected = set(transcript.injected)
     marks: dict[int, list[Checkpoint]] = {}
@@ -458,22 +467,28 @@ def transcript_markdown(transcript: Transcript, outcome: str | None = None) -> s
     for wait in transcript.condition_waits:
         waits.setdefault(wait.message_count, []).append(wait)
     for index in range(len(transcript.messages) + 1):
-        lines += [f"> checkpoint: script[{c.step}] ({c.kind})\n" for c in marks.get(index, [])]
-        lines += [f"> checkpoint: script[{w.step}] (wait_condition: {w.status})\n" for w in waits.get(index, [])]
+        lines += [
+            "> " + msg("checkpoint: script[{step}] ({kind})", step=c.step, kind=c.kind) + "\n"
+            for c in marks.get(index, [])
+        ]
+        lines += [
+            "> " + msg("checkpoint: script[{step}] (wait_condition: {status})", step=w.step, status=w.status) + "\n"
+            for w in waits.get(index, [])
+        ]
         if index == len(transcript.messages):
             break
         message = transcript.messages[index]
-        speaker = "User" if message.role == "user" else "Agent"
+        speaker = msg("User") if message.role == "user" else msg("Agent")
         if message.sender is not None:
-            event = " event" if message.kind == "event" else ""
+            event = f" {msg('event')}" if message.kind == "event" else ""
             speaker = f"{message.sender} → {message.recipient} ({message.channel}{event})"
         if index in injected:
-            speaker += " (injected by the script)"
+            speaker += " " + msg("(injected by the script)")
         lines += [f"**{speaker}**", "", message.content, ""]
         if (turn := turns.get(index)) and turn.tools:
             calls = [ToolExecution.from_dict(record) for record in turn.tools]
-            listed = ", ".join(f"`{tool.tool_name or 'unknown'}` ({_tool_status(tool)})" for tool in calls)
-            lines += [f"_Tools: {listed}_", ""]
+            listed = ", ".join(f"`{tool.tool_name or msg('unknown')}` ({_tool_status(tool)})" for tool in calls)
+            lines += [f"_{msg('Tools')}: {listed}_", ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -491,11 +506,12 @@ def write_json(path: Path, payload: object) -> None:
     os.replace(partial, path)
 
 
-def write_play_outputs(out_dir: Path, transcript: Transcript) -> None:
+def write_play_outputs(out_dir: Path, transcript: Transcript, *, locale: str = "en") -> None:
     """Write ``transcript.json``, ``trajectory.json`` and ``transcript.md`` into ``out_dir``."""
+    msg = ReportMessages(locale)
     write_json(out_dir / TRANSCRIPT_FILE, transcript.model_dump(mode="json"))
     write_json(out_dir / TRAJECTORY_FILE, trajectory(transcript))
-    write_text(out_dir / TRANSCRIPT_MARKDOWN_FILE, transcript_markdown(transcript))
+    write_text(out_dir / TRANSCRIPT_MARKDOWN_FILE, _transcript_markdown(transcript, None, msg))
 
 
 def remove_play_outputs(out_dir: Path) -> None:

@@ -1,3 +1,4 @@
+import { getLocale, t } from '@/i18n';
 import { timestamp } from '@/features/projects/timestamp.js';
 import { Badge, Button } from '@fluxui-dev/react';
 import { ArrowDownTrayIcon, CheckIcon, ClipboardDocumentIcon } from '@fluxui-dev/react/icons';
@@ -35,33 +36,35 @@ function AttemptComparison({
         <section aria-labelledby={heading} className="space-y-2 border-b border-zinc-200 pb-3 dark:border-zinc-700">
             <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 id={heading} className="font-medium">
-                    Source attempt comparison
+                    {t('Source attempt comparison')}
                 </h2>
                 {sourcePath && (
                     <Link href={sourcePath} className={linkClass}>
-                        View source report
+                        {t('View source report')}
                     </Link>
                 )}
             </div>
             {sourcePath ? (
-                regrade && <p className={mutedClass}>Target details refer to the saved interaction.</p>
+                regrade && <p className={mutedClass}>{t('Target details refer to the saved interaction.')}</p>
             ) : (
-                <p className={mutedClass}>The source report is unavailable.</p>
+                <p className={mutedClass}>{t('The source report is unavailable.')}</p>
             )}
             <dl className="max-w-sm space-y-1">
                 {comparisonFacts.map(([field, label]) => (
                     <div key={field} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                        <dt>{label}</dt>
+                        <dt>{t(label)}</dt>
                         <dd>
                             <Badge size="sm" color={comparison[field] === 'changed' ? 'amber' : 'zinc'}>
-                                {statusLabels[comparison[field]]}
+                                {t(statusLabels[comparison[field]])}
                             </Badge>
                         </dd>
                     </div>
                 ))}
             </dl>
             {sourcePath && comparisonFacts.some(([field]) => comparison[field] === 'unknown') && (
-                <p className={mutedClass}>Unknown means one or both attempts lack enough recorded information.</p>
+                <p className={mutedClass}>
+                    {t('Unknown means one or both attempts lack enough recorded information.')}
+                </p>
             )}
         </section>
     );
@@ -74,19 +77,19 @@ export function RunDetails({ run, job, projectSlug }: { run: Run; job?: Job; pro
     const path = runsPath + '/' + encodeURIComponent(run.id);
     const contact = job?.last_contact_at || run.last_contact_at;
     const facts = [
-        ['Run ID', run.id],
-        ['Job ID', job?.id],
-        ['Scenario ID', job?.scenario_id],
-        ['Source', job?.source],
-        ['Revision', job?.revision],
-        ['Source attempt', job?.source_job_id],
-        ['Application version', job?.application_version],
-        ['Last runner contact', contact ? timestamp(contact) : null],
-        ['Initial world SHA-256', job?.finish_metadata?.initial_world?.sha256],
+        [t('Run ID'), run.id],
+        [t('Job ID'), job?.id],
+        [t('Scenario ID'), job?.scenario_id],
+        [t('Run source'), job?.source],
+        [t('Revision'), job?.revision],
+        [t('Source attempt'), job?.source_job_id],
+        [t('Application version'), job?.application_version],
+        [t('Last runner contact'), contact ? timestamp(contact, getLocale()) : null],
+        [t('Initial world SHA-256'), job?.finish_metadata?.initial_world?.sha256],
     ];
 
     return (
-        <Disclosure label="Run details" topic="report.identifiers">
+        <Disclosure label={t('Run details')} topic="report.identifiers">
             {job?.source_comparison && (
                 <AttemptComparison
                     comparison={job.source_comparison}
@@ -108,8 +111,8 @@ export function RunDetails({ run, job, projectSlug }: { run: Run; job?: Job; pro
                                     variant="ghost"
                                     square
                                     icon={copied === label ? CheckIcon : ClipboardDocumentIcon}
-                                    aria-label={'Copy ' + label?.toLowerCase()}
-                                    title={'Copy ' + label}
+                                    aria-label={t('Copy {label}', { label: String(label).toLowerCase() })}
+                                    title={t('Copy {label}', { label: String(label) })}
                                     onClick={async (event) => {
                                         const result = await copyText(
                                             String(value),
@@ -118,10 +121,12 @@ export function RunDetails({ run, job, projectSlug }: { run: Run; job?: Job; pro
                                         if (result === 'copied') setCopied(label ?? '');
                                         setFeedback(
                                             result === 'copied'
-                                                ? label + ' copied.'
+                                                ? t('{label} copied.', { label: String(label) })
                                                 : result === 'selected'
-                                                  ? label + ' selected. Use your device’s copy command.'
-                                                  : 'Select the value and use your device’s copy command.',
+                                                  ? t('{label} selected. Use your device’s copy command.', {
+                                                        label: String(label),
+                                                    })
+                                                  : t('Select the value and use your device’s copy command.'),
                                         );
                                     }}
                                 />
@@ -133,13 +138,13 @@ export function RunDetails({ run, job, projectSlug }: { run: Run; job?: Job; pro
                 {feedback}
             </p>
             {job?.finish_metadata?.repeat_verified && (
-                <p className={mutedClass}>The initial snapshot matched the source attempt.</p>
+                <p className={mutedClass}>{t('The initial snapshot matched the source attempt.')}</p>
             )}
             <a className={`inline-flex items-center gap-1.5 ${linkClass}`} href={path + '/manifest'} download>
-                <ArrowDownTrayIcon className="size-4" /> Download run manifest
+                <ArrowDownTrayIcon className="size-4" /> {t('Download run manifest')}
             </a>
             {job?.finish_metadata && Object.keys(job.finish_metadata).length > 0 && (
-                <Disclosure label="Recorded inputs and grading settings" detail="JSON">
+                <Disclosure label={t('Recorded inputs and grading settings')} detail="JSON">
                     <JsonCode value={job.finish_metadata} />
                 </Disclosure>
             )}

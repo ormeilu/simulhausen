@@ -1,7 +1,9 @@
+import { serverMessage, t } from '@/i18n';
 import { Button, Card, Heading, Input, Select, Text } from '@fluxui-dev/react';
 import { ArrowUpTrayIcon } from '@fluxui-dev/react/icons';
 import { Link, useForm } from '@inertiajs/react';
 import { useId, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { declarationError } from '../declarations/declarationError';
 import { Field, FieldHelp, FormErrors } from '../declarations/Fields';
 import {
     readScenarioDocument,
@@ -69,13 +71,13 @@ export default function CreateScenario({
         clearImport();
         const current = sequence.current;
         if (hasDirectory || files.length !== 1) {
-            setImportError('Choose or drop one declaration file.');
+            setImportError(t('Choose or drop one declaration file.'));
             return;
         }
         const file = files[0];
         const extension = /\.(toml|json|yaml|yml)$/i.exec(file.name)?.[1].toLowerCase();
         if (!extension) {
-            setImportError('Choose a TOML, JSON, or YAML declaration.');
+            setImportError(t('Choose a TOML, JSON, or YAML declaration.'));
             return;
         }
         setReading(true);
@@ -95,7 +97,7 @@ export default function CreateScenario({
             setSelected(entries.length === 1 ? entries[0].id : '');
         } catch (problem) {
             if (sequence.current === current)
-                setImportError(problem instanceof Error ? problem.message : 'The declaration could not be read.');
+                setImportError(declarationError(problem, 'The declaration could not be read.'));
         } finally {
             if (sequence.current === current) setReading(false);
         }
@@ -116,7 +118,7 @@ export default function CreateScenario({
         if (mode === 'editor' && (!name.trim() || !registered_target.trim())) {
             form.setError(
                 !name.trim() ? 'name' : 'registered_target',
-                !name.trim() ? 'Enter a scenario name.' : 'Enter a registered target alias.',
+                !name.trim() ? t('Enter a scenario name.') : t('Enter a registered target alias.'),
             );
             return;
         }
@@ -152,7 +154,7 @@ export default function CreateScenario({
         <Card className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <Heading level={2} size="lg">
-                    Create a scenario
+                    {t('Create a scenario')}
                 </Heading>
                 <a
                     className="underline underline-offset-2"
@@ -160,13 +162,13 @@ export default function CreateScenario({
                     target="_blank"
                     rel="noopener"
                 >
-                    Declaration reference
+                    {t('Declaration reference')}
                 </a>
             </div>
-            <div role="group" aria-label="Creation method" className="flex flex-wrap gap-2">
+            <div role="group" aria-label={t('Creation method')} className="flex flex-wrap gap-2">
                 {[
-                    ['editor', 'Build in editor'],
-                    ['import', 'Import file'],
+                    ['editor', t('Build in editor')],
+                    ['import', t('Import file')],
                 ].map(([value, label]) => (
                     <Button
                         key={value}
@@ -187,9 +189,11 @@ export default function CreateScenario({
             <form className="space-y-4" onSubmit={submit}>
                 {mode === 'editor' ? (
                     <>
-                        <Text>The editor suggests a stable ID from the name. You can edit it before saving.</Text>
+                        <Text>
+                            {t('The editor suggests a stable ID from the name. You can edit it before saving.')}
+                        </Text>
                         <div className="grid gap-3 sm:grid-cols-2">
-                            <Field label="Name" help="project.create.name">
+                            <Field label={t('Name')} help="project.create.name">
                                 {(id) => (
                                     <Input
                                         id={id}
@@ -209,7 +213,7 @@ export default function CreateScenario({
                                     />
                                 )}
                             </Field>
-                            <Field label="Stable scenario ID" help="project.create.stableId">
+                            <Field label={t('Stable scenario ID')} help="project.create.stableId">
                                 {(id) => (
                                     <Input
                                         id={id}
@@ -230,7 +234,7 @@ export default function CreateScenario({
                                 )}
                             </Field>
                         </div>
-                        <Field label="Registered target" help="project.create.target">
+                        <Field label={t('Registered target')} help="project.create.target">
                             {(id) => (
                                 <>
                                     <Input
@@ -251,8 +255,8 @@ export default function CreateScenario({
                                     )}
                                     <Text size="sm">
                                         {targetAliases.length
-                                            ? 'Choose a suggestion or enter another registered alias.'
-                                            : 'Enter a target alias configured on the runner.'}
+                                            ? t('Choose a suggestion or enter another registered alias.')
+                                            : t('Enter a target alias configured on the runner.')}
                                     </Text>
                                 </>
                             )}
@@ -276,13 +280,13 @@ export default function CreateScenario({
                             <ArrowUpTrayIcon variant="outline" aria-hidden="true" />
                             <div className="grow">
                                 <div className="flex items-center gap-1">
-                                    <strong>Drop a declaration here</strong>
-                                    <FieldHelp label="Import declaration" help="project.create.importFile" />
+                                    <strong>{t('Drop a declaration here')}</strong>
+                                    <FieldHelp label={t('Import declaration')} help="project.create.importFile" />
                                 </div>
-                                <Text size="sm">One TOML, JSON, or YAML file. YAML is converted to JSON.</Text>
+                                <Text size="sm">{t('One TOML, JSON, or YAML file. YAML is converted to JSON.')}</Text>
                             </div>
                             <Button type="button" disabled={form.processing} onClick={() => fileInput.current?.click()}>
-                                Choose file
+                                {t('Choose file')}
                             </Button>
                             <input
                                 ref={fileInput}
@@ -294,11 +298,12 @@ export default function CreateScenario({
                         </div>
                         {(imported || reading || importError) && (
                             <div className="flex flex-wrap items-center gap-2">
-                                {reading && <Text role="status">Reading declaration…</Text>}
+                                {reading && <Text role="status">{t('Reading declaration…')}</Text>}
                                 {imported && (
                                     <Text role="status">
-                                        {imported.filename}
-                                        {imported.converted && ' · converted to JSON'}
+                                        {imported.converted
+                                            ? t('{filename} · converted to JSON', { filename: imported.filename })
+                                            : imported.filename}
                                     </Text>
                                 )}
                                 <Button
@@ -308,19 +313,19 @@ export default function CreateScenario({
                                     disabled={form.processing}
                                     onClick={clearImport}
                                 >
-                                    Clear import
+                                    {t('Clear import')}
                                 </Button>
                             </div>
                         )}
                         {imported && imported.scenarios.length > 1 && (
-                            <Field label="Declaration to import" help="project.create.importSelection">
+                            <Field label={t('Declaration to import')} help="project.create.importSelection">
                                 {(id) => (
                                     <Select
                                         id={id}
                                         value={selected}
                                         disabled={form.processing}
                                         required
-                                        placeholder="Select a scenario"
+                                        placeholder={t('Select a scenario')}
                                         invalid={invalid}
                                         aria-describedby={invalid ? stableIdErrorId : undefined}
                                         onChange={(event) => {
@@ -347,17 +352,25 @@ export default function CreateScenario({
                 )}
                 {invalid && (
                     <p id={stableIdErrorId} role="alert" className="text-sm text-red-700 dark:text-red-300">
-                        {duplicate ? (
-                            <>
-                                The stable ID <code>{stableId}</code> is already used by{' '}
-                                <Link className="underline" href={base + '/scenarios/' + duplicate.id}>
-                                    {duplicate.name}
-                                </Link>
-                                .
-                            </>
-                        ) : (
-                            form.errors.scenario_id
-                        )}
+                        {duplicate
+                            ? t('The stable ID {id} is already used by {scenario}.')
+                                  .split(/(\{id\}|\{scenario\})/)
+                                  .map((part) => {
+                                      if (part === '{id}') return <code key={part}>{stableId}</code>;
+                                      if (part === '{scenario}') {
+                                          return (
+                                              <Link
+                                                  key={part}
+                                                  className="underline"
+                                                  href={base + '/scenarios/' + duplicate.id}
+                                              >
+                                                  {duplicate.name}
+                                              </Link>
+                                          );
+                                      }
+                                      return part;
+                                  })
+                            : serverMessage(form.errors.scenario_id ?? '')}
                     </p>
                 )}
                 <FormErrors errors={form.errors} except="scenario_id" />
@@ -368,10 +381,10 @@ export default function CreateScenario({
                         loading={form.processing}
                         disabled={!!duplicate || (mode === 'import' && !selectedEntry)}
                     >
-                        {mode === 'editor' ? 'Create draft and open editor' : 'Import and open editor'}
+                        {mode === 'editor' ? t('Create draft and open editor') : t('Import and open editor')}
                     </Button>
                     <Button type="button" variant="ghost" disabled={form.processing} onClick={close}>
-                        Cancel
+                        {t('Cancel')}
                     </Button>
                 </div>
             </form>

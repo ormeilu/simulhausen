@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from simulhausen import ci_suites
+from simulhausen._report_locale import REPORT_LOCALES
 from simulhausen.config import configure
 from simulhausen.diff import diff_reports, load_report
 from simulhausen.events import event_streams
@@ -82,6 +83,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     add_artifact_option(group)
     ci_suites.add_options(group)
     group.addoption("--sim-report-comment", metavar="PATH", help="write a short evidence-free Markdown CI comment")
+    group.addoption(
+        "--sim-locale",
+        choices=REPORT_LOCALES,
+        default="en",
+        help="language for human-readable simulation reports (default: en)",
+    )
     group.addoption(
         "--sim-report-baseline",
         type=Path,
@@ -287,6 +294,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 
 def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: GateDecision | None) -> None:
+    locale = config.getoption("--sim-locale")
     evidence = bool(config.getoption("--sim-report-evidence"))
     suite = config.stash.get(ci_suites.SUITE, None)
     published = suite.report() if suite else None
@@ -302,7 +310,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             check_destinations(config)
             redactor.observe(_report_payload(records, evidence=True, gate=gate, suite=published))
             renderers = (
-                ("--sim-report-md", lambda: _render_markdown(records, gate=gate, redactor=redactor)),
+                ("--sim-report-md", lambda: _render_markdown(records, gate=gate, redactor=redactor, locale=locale)),
                 (
                     "--sim-report-comment",
                     lambda: _render_comment(
@@ -310,6 +318,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
                         gate=gate,
                         comparison=comparison,
                         anonymous=True,
+                        locale=locale,
                         artifact_dirs=frozenset(path for path, _ in export.staged),
                     ),
                 ),
@@ -326,7 +335,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             rendered = [
                 (Path(target), render()) for option, render in renderers if (target := config.getoption(option))
             ]
-            export.publish()
+            export.publish(locale=locale)
             for path, content in rendered:
                 publish_report(path, content)
         except (OSError, EvidenceExportError) as exc:
@@ -337,8 +346,8 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
             "--sim-report",
             lambda records: to_json(records, evidence=evidence, gate=gate, suite=published),
         ),
-        ("--sim-report-md", lambda records: to_markdown(records, gate=gate)),
-        ("--sim-report-comment", lambda records: to_comment(records, gate=gate, comparison=comparison)),
+        ("--sim-report-md", lambda records: to_markdown(records, gate=gate, locale=locale)),
+        ("--sim-report-comment", lambda records: to_comment(records, gate=gate, comparison=comparison, locale=locale)),
     )
     for option, render in legacy_renderers:
         if target := config.getoption(option):
@@ -373,4 +382,4 @@ def pytest_testnodedown(node: Any, error: object) -> None:
 def pytest_terminal_summary(terminalreporter: object, exitstatus: int, config: pytest.Config) -> None:
     gate = config.stash.get(_DECISION, None)
     if (collector.records or gate is not None) and not _is_xdist_worker(config):
-        render_console(_ordered_records(), gate=gate)
+        render_console(_ordered_records(), gate=gate, locale=config.getoption("--sim-locale"))

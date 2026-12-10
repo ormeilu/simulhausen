@@ -15,13 +15,17 @@ def refund(pytester: pytest.Pytester) -> pytest.Pytester:
     return pytester
 
 
-def test_qa_file_runs_independent_trials_with_trace_and_evidence(refund: pytest.Pytester) -> None:
+@pytest.mark.parametrize(("locale", "outcome"), [("en", "Outcome"), ("ru", "Результат")])
+def test_qa_file_runs_independent_trials_with_trace_and_evidence(
+    refund: pytest.Pytester, locale: str, outcome: str
+) -> None:
     run = refund.runpytest_subprocess(
         "refund-once.toml::refund-once",
         "--sim-trials=2",
         "--sim-gate=refund-gate.toml",
         "--sim-report=out.json",
         "--sim-artifacts=artifacts",
+        f"--sim-locale={locale}",
     )
     run.assert_outcomes(passed=1)
     assert run.ret == 0
@@ -34,6 +38,7 @@ def test_qa_file_runs_independent_trials_with_trace_and_evidence(refund: pytest.
         assert result["attempt_id"] == attempt["attempt_id"]
         assert result["snapshots"][0]["value"] == []
         assert all(check["passed"] for check in result["checks"])
+        assert f"## {outcome}: PASS" in (folder / "transcript.md").read_text(encoding="utf-8")
         (stream,) = (folder / "events").glob("*.jsonl")
         events = [json.loads(line) for line in stream.read_text().splitlines()]
         assert {event["attempt_id"] for event in events} == {attempt["attempt_id"]}

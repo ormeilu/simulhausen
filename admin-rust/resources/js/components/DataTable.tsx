@@ -1,3 +1,4 @@
+import { t } from '@/i18n';
 import { Table } from '@fluxui-dev/react';
 import { useEffect, useRef, useState, type Key, type ReactNode, type PointerEvent } from 'react';
 import { cycleSort, sortedRows } from '../features/projects/tableSort.js';
@@ -22,14 +23,14 @@ interface Props<Row> {
     rows: Row[];
     columns: Column<Row>[];
     rowKey: (row: Row) => Key;
-    label: string;
+    labelKey: string;
     sort?: Sort | null;
     onSort?: (key: string, direction: 'asc' | 'desc' | null) => void;
     rowClassName?: (row: Row) => string | undefined;
     rowLimit?: number;
 }
 export default function DataTable<Row>({
-    label,
+    labelKey,
     columns,
     rows,
     rowKey,
@@ -38,7 +39,7 @@ export default function DataTable<Row>({
     rowClassName,
     rowLimit,
 }: Props<Row>) {
-    const key = 'simulhausen.table-widths:' + JSON.stringify([label, columns.map((c) => c.key)]);
+    const key = 'simulhausen.table-widths:' + JSON.stringify([labelKey, columns.map((c) => c.key)]);
     const frame = useRef<HTMLDivElement>(null);
     const [viewport, setViewport] = useState(0);
     const load = () => {
@@ -97,7 +98,11 @@ export default function DataTable<Row>({
     }
     return (
         <div ref={frame} className="min-w-0">
-            <Table aria-label={label} className="table-fixed" style={{ width: widths.reduce((a, b) => a + b, 0) }}>
+            <Table
+                aria-label={t(labelKey)}
+                className="table-fixed"
+                style={{ width: widths.reduce((a, b) => a + b, 0) }}
+            >
                 <colgroup>
                     {columns.map((col, i) => (
                         <col key={col.key} style={{ width: widths[i] }} />
@@ -141,7 +146,7 @@ export default function DataTable<Row>({
                                     )}
                                     <span
                                         role="separator"
-                                        aria-label={'Resize ' + col.label}
+                                        aria-label={t('Resize {column}', { column: col.label })}
                                         aria-orientation="vertical"
                                         aria-valuemin={columnLimits(col).min}
                                         aria-valuemax={columnLimits(col).max}
@@ -192,7 +197,7 @@ export default function DataTable<Row>({
             </Table>
             {saved.widths && (
                 <button className="my-1 text-xs underline" type="button" onClick={() => save(null)}>
-                    Reset column widths
+                    {t('Reset column widths')}
                 </button>
             )}
         </div>

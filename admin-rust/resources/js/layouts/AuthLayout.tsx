@@ -1,3 +1,4 @@
+import LanguagePicker from '@/components/LanguagePicker';
 import { Brand, Card, Heading, Text } from '@fluxui-dev/react';
 import type { ReactNode } from 'react';
 
@@ -13,7 +14,8 @@ interface Props {
 export default function AuthLayout({ title, description, footer, children }: Props) {
     return (
         <div className="flex min-h-dvh flex-col items-center justify-center gap-6 bg-zinc-50 p-6 dark:bg-zinc-900">
-            <div className="self-end absolute end-4 top-4">
+            <div className="self-end absolute end-4 top-4 flex items-center gap-2">
+                <LanguagePicker />
                 <ThemePicker />
             </div>
             <Brand

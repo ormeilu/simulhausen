@@ -79,6 +79,7 @@ class ScenarioItem(pytest.Item):
         assert self.spec.target is not None
         count = self.published_attempts or self.config.getoption("--sim-trials") or 1
         artifacts: Path | None = self.config.getoption("--sim-artifacts")
+        locale = self.config.getoption("--sim-locale")
         export = self.config.stash.get(EXPORT, None)
         failures = []
         for trial in range(1, count + 1):
@@ -97,7 +98,7 @@ class ScenarioItem(pytest.Item):
                     judgement = await play_and_judge(
                         self.spec,
                         self.spec.target,
-                        on_played=partial(write_play_outputs, legacy) if legacy else None,
+                        on_played=partial(write_play_outputs, legacy, locale=locale) if legacy else None,
                     )
                 if export is not None:
                     export.stage(judgement, output, events)
@@ -108,7 +109,7 @@ class ScenarioItem(pytest.Item):
             if output is not None:
                 result.artifact_dir = str(output)
             if legacy is not None:
-                write_judge_outputs(legacy, judgement)
+                write_judge_outputs(legacy, judgement, locale=locale)
             if not result.success:
                 failures.append(f"Trial {trial}/{count}: {result.failure_summary()}")
         if failures and self.published_attempts is None and not self.config.getoption("--sim-gate"):

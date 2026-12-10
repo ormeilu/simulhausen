@@ -1,6 +1,8 @@
+import { getLocale, t } from '@/i18n';
 import { Badge, Button, Card, Heading, Select, Text, Textarea } from '@fluxui-dev/react';
 import { Head, Link, router, useForm } from '@inertiajs/react';
 import { useEffect, useState, type FormEvent } from 'react';
+import { declarationError } from '@/features/declarations/declarationError';
 import { Field, FormErrors } from '@/features/declarations/Fields';
 import type { JsonDrafts } from '@/features/declarations/EditorField';
 import VisualEditor from '@/features/declarations/VisualEditor';
@@ -67,7 +69,7 @@ function parseDraft(source: string, format: Format, id: string): Draft {
             format,
             parsed: null,
             entry: null,
-            error: problem instanceof Error ? problem.message : 'The declaration could not be read.',
+            error: declarationError(problem, 'The declaration could not be read.'),
         };
     }
 }
@@ -99,7 +101,12 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
     const [visualDirty, setVisualDirty] = useState(false);
     const [jsonDrafts, setJsonDrafts] = useState<JsonDrafts>({});
     const [draftVersion, setDraftVersion] = useState(scenario.draft_version);
-    const save = useForm({ name: '', format: draft.format, scenario_text: '', draft_version: draftVersion });
+    const save = useForm({
+        name: '',
+        format: draft.format,
+        scenario_text: '',
+        draft_version: draftVersion,
+    });
     const publish = useForm({ draft_version: draftVersion });
     const tryRun = useForm({ scenario: scenario.id, environment: '', draft: true });
     const processing = save.processing || publish.processing || tryRun.processing;
@@ -114,7 +121,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
         const removeGuard = router.on('before', (event) => {
             const visit = event.detail.visit;
             if (!visit.prefetch && (visit.method !== 'put' || visit.url.pathname !== endpoint)) {
-                return window.confirm('Leave this draft and discard your unsaved changes?');
+                return window.confirm(t('Leave this draft and discard your unsaved changes?'));
             }
         });
         return () => {
@@ -129,7 +136,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
 
     function sourceForEditor() {
         if (Object.values(jsonDrafts).some((entry) => entry.error)) {
-            setError('Correct the highlighted JSON before leaving the editor or saving.');
+            setError(t('Correct the highlighted JSON before leaving the editor or saving.'));
             return null;
         }
         if (!draft.parsed || !draft.entry) return null;
@@ -140,7 +147,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
             readScenario(source, draft.format, scenario.scenario_id);
             return source;
         } catch (problem) {
-            setError(problem instanceof Error ? problem.message : 'The declaration could not be written.');
+            setError(declarationError(problem, 'The declaration could not be written.'));
             return null;
         }
     }
@@ -175,7 +182,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
             return;
         }
         if (source.length > 1_000_000 && Array.from(source).length > 1_000_000) {
-            setError('The declaration must be at most 1,000,000 characters.');
+            setError(t('The declaration must be at most 1,000,000 characters.'));
             return;
         }
         save.transform(() => ({
@@ -214,18 +221,18 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                 </div>
                 <div className="flex flex-wrap gap-2">
                     {scenario.latest_revision_id && (
-                        <Button render={<a href={endpoint + '/export'} />}>Export published</Button>
+                        <Button render={<a href={endpoint + '/export'} />}>{t('Export published')}</Button>
                     )}
                     {writable && !!draftVersion && (
-                        <Button render={<a href={endpoint + '/export?draft=1'} />}>Export saved draft</Button>
+                        <Button render={<a href={endpoint + '/export?draft=1'} />}>{t('Export saved draft')}</Button>
                     )}
                 </div>
             </header>
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(230px,280px)]">
-                <Card className="min-w-0 space-y-4" aria-label="Scenario declaration">
+                <Card className="min-w-0 space-y-4" aria-label={t('Scenario declaration')}>
                     <div className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex gap-2" aria-label="Scenario views" role="group">
+                            <div className="flex gap-2" aria-label={t('Scenario views')} role="group">
                                 {(['Editor', 'Source'] as const).map((name) => (
                                     <Button
                                         key={name}
@@ -235,14 +242,14 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                         disabled={processing}
                                         onClick={() => toggle(name)}
                                     >
-                                        {name}
+                                        {t(name)}
                                     </Button>
                                 ))}
                             </div>
                             {writable && (
                                 <div className="flex flex-wrap items-center gap-2">
                                     <Text role="status" size="sm">
-                                        {dirty ? 'Unsaved changes' : 'Saved draft'}
+                                        {dirty ? t('Unsaved changes') : t('Saved draft')}
                                     </Text>
                                     <Button
                                         type="submit"
@@ -251,16 +258,16 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                         disabled={processing}
                                         loading={save.processing}
                                     >
-                                        Save draft
+                                        {t('Save draft')}
                                     </Button>
                                 </div>
                             )}
                         </div>
                         {view === 'Editor' && draft.entry && (
-                            <nav className="flex flex-wrap gap-x-3 gap-y-1 text-sm" aria-label="Editor sections">
+                            <nav className="flex flex-wrap gap-x-3 gap-y-1 text-sm" aria-label={t('Editor sections')}>
                                 {editorNav.map(([id, label]) => (
                                     <a className="underline underline-offset-2" key={id} href={'#' + id}>
-                                        {label}
+                                        {t(label)}
                                     </a>
                                 ))}
                             </nav>
@@ -287,7 +294,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                 onError={setError}
                             />
                         ) : (
-                            <Field label={`Scenario file (${draft.format})`} help="editor.source">
+                            <Field label={t('Scenario file ({format})', { format: draft.format })} help="editor.source">
                                 {(id) => (
                                     <Textarea
                                         id={id}
@@ -309,7 +316,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                 <aside className="space-y-4">
                     {!!copies?.length && (
                         <Card className="space-y-2">
-                            <Heading level={2}>Related copies</Heading>
+                            <Heading level={2}>{t('Related copies')}</Heading>
                             {copies.map((copy) => (
                                 <div key={copy.id} className="flex flex-wrap items-center gap-2">
                                     <Link
@@ -324,8 +331,8 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                         </Card>
                     )}
                     <Card className="space-y-3">
-                        <Heading level={2}>Revision history</Heading>
-                        {scenario.source === 'git' && <Text>This file is maintained in Git.</Text>}
+                        <Heading level={2}>{t('Revision history')}</Heading>
+                        {scenario.source === 'git' && <Text>{t('This file is maintained in Git.')}</Text>}
                         {writable && (
                             <Button
                                 type="button"
@@ -336,10 +343,10 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                     publish.post(endpoint + '/publish', { preserveScroll: true });
                                 }}
                             >
-                                Publish saved draft
+                                {t('Publish saved draft')}
                             </Button>
                         )}
-                        {dirty && writable && <Text size="sm">Save changes before publishing.</Text>}
+                        {dirty && writable && <Text size="sm">{t('Save changes before publishing.')}</Text>}
                         <FormErrors errors={publish.errors} />
                         {revisions?.length ? (
                             <ul className="space-y-2 text-sm">
@@ -349,23 +356,25 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                             className="underline underline-offset-2"
                                             href={endpoint + '/export?revision=' + encodeURIComponent(revision.id)}
                                         >
-                                            Revision {revision.number ?? revision.version ?? revision.id.slice(0, 8)}
+                                            {t('Revision {version}', {
+                                                version: revision.number ?? revision.version ?? revision.id.slice(0, 8),
+                                            })}
                                         </a>
                                         {revision.created_at && (
                                             <time dateTime={revision.created_at}>
-                                                {timestamp(revision.created_at).slice(0, 10)}
+                                                {timestamp(revision.created_at, getLocale(), true)}
                                             </time>
                                         )}
                                     </li>
                                 ))}
                             </ul>
                         ) : (
-                            <Text size="sm">No published revisions yet.</Text>
+                            <Text size="sm">{t('No published revisions yet.')}</Text>
                         )}
                     </Card>
                     {writable && !!environments?.length && (
                         <Card className="space-y-3">
-                            <Heading level={2}>Try saved draft</Heading>
+                            <Heading level={2}>{t('Try saved draft')}</Heading>
                             <form
                                 className="space-y-3"
                                 onSubmit={(event) => {
@@ -373,13 +382,13 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                     if (!dirty && !processing) tryRun.post(base + '/runs');
                                 }}
                             >
-                                <Field label="Environment" help="editor.env">
+                                <Field label={t('Environment')} help="editor.env">
                                     {(id) => (
                                         <Select
                                             id={id}
                                             value={tryRun.data.environment}
                                             required
-                                            placeholder="Select an environment"
+                                            placeholder={t('Select an environment')}
                                             onChange={(event) => tryRun.setData('environment', event.target.value)}
                                         >
                                             {environments.map((environment) => (
@@ -392,7 +401,7 @@ function DraftEditor({ project, scenario, revisions, environments, copies }: Pro
                                 </Field>
                                 <FormErrors errors={tryRun.errors} />
                                 <Button type="submit" disabled={dirty || processing} loading={tryRun.processing}>
-                                    Run draft
+                                    {t('Run draft')}
                                 </Button>
                             </form>
                         </Card>

@@ -1,3 +1,4 @@
+import { getLocale, serverMessage, t } from '@/i18n';
 import { timestamp } from '@/features/projects/timestamp.js';
 import { Button, Select, Textarea } from '@fluxui-dev/react';
 import { router, useForm } from '@inertiajs/react';
@@ -17,7 +18,7 @@ export function ErrorMessages({ errors }: { errors: object }) {
     return messages.length ? (
         <ul className="space-y-1 text-sm text-red-700 dark:text-red-300" role="alert">
             {messages.map((message, index) => (
-                <li key={index}>{String(message)}</li>
+                <li key={index}>{serverMessage(String(message))}</li>
             ))}
         </ul>
     ) : null;
@@ -28,7 +29,7 @@ export function RepeatSuite({ path }: { path: string }) {
     return (
         <div className="space-y-2">
             <Button type="button" size="sm" loading={form.processing} onClick={() => form.post(path + '/repeat')}>
-                Run these revisions again
+                {t('Run these revisions again')}
             </Button>
             <ErrorMessages errors={form.errors} />
         </div>
@@ -104,7 +105,7 @@ export function FollowUp({
                 onFinish: () => setPending(undefined),
                 onError: setActionErrors,
                 onNetworkError: () => {
-                    setActionErrors({ connection: 'Could not reach the server. Try the action again.' });
+                    setActionErrors({ connection: t('Could not reach the server. Try the action again.') });
                 },
             },
         );
@@ -113,13 +114,13 @@ export function FollowUp({
     return (
         <>
             {canAct && (!!actions.length || canRepeatSuite) && (
-                <Disclosure label="Attempt actions" topic="report.actions">
+                <Disclosure label={t('Attempt actions')} topic="report.actions">
                     <div className="space-y-3">
                         {actions.includes('regrade') && !!judges.length && (
-                            <ReportField label="Judge for regrade" topic="run.judge">
+                            <ReportField label={t('Judge for regrade')} topic="run.judge">
                                 {(id) => (
                                     <Select id={id} value={judgeAlias} onValueChange={setJudgeAlias}>
-                                        <Select.Option value="">Original settings</Select.Option>
+                                        <Select.Option value="">{t('Original settings')}</Select.Option>
                                         {judges.map((alias) => (
                                             <Select.Option key={alias} value={alias}>
                                                 {alias}
@@ -130,13 +131,16 @@ export function FollowUp({
                             </ReportField>
                         )}
                         {actions.includes('regrade') && !!job.regrade_revisions?.length && (
-                            <ReportField label="Criteria for regrade" topic="run.revision">
+                            <ReportField label={t('Criteria for regrade')} topic="run.revision">
                                 {(id) => (
                                     <Select id={id} value={revision} onValueChange={setRevision}>
-                                        <Select.Option value="">Original revision</Select.Option>
+                                        <Select.Option value="">{t('Original revision')}</Select.Option>
                                         {job.regrade_revisions?.map((row) => (
                                             <Select.Option key={row.id} value={row.id}>
-                                                Revision {row.number} · {row.name}
+                                                {t('Revision {number} · {name}', {
+                                                    number: row.number,
+                                                    name: row.name,
+                                                })}
                                             </Select.Option>
                                         ))}
                                     </Select>
@@ -153,7 +157,7 @@ export function FollowUp({
                                     disabled={pending != null}
                                     onClick={() => runAction(operation)}
                                 >
-                                    {actionNames[operation] ?? operation}
+                                    {t(actionNames[operation] ?? operation)}
                                 </Button>
                             ))}
                             {canRepeatSuite && <RepeatSuite path={path} />}
@@ -165,7 +169,7 @@ export function FollowUp({
             {((canAct && criteria.length > 0) || reviews.length > 0) && (
                 <div id="human-review">
                     <Disclosure
-                        label="Human review"
+                        label={t('Human review')}
                         topic="report.review"
                         count={reviews.length}
                         open={reviewOpen}
@@ -184,12 +188,14 @@ export function FollowUp({
                                 </div>
                                 <p className="wrap-anywhere whitespace-pre-wrap">{row.reason}</p>
                                 {row.expected_answer && (
-                                    <p className={mutedClass}>Expected answer · {row.expected_answer}</p>
+                                    <p className={mutedClass}>
+                                        {t('Expected answer · {answer}', { answer: row.expected_answer })}
+                                    </p>
                                 )}
                                 {(row.reviewer || row.created_at) && (
                                     <p className={mutedClass}>
-                                        {row.reviewer || 'Reviewer'}
-                                        {row.created_at && <> · {timestamp(row.created_at)}</>}
+                                        {row.reviewer || t('Reviewer')}
+                                        {row.created_at && <> · {timestamp(row.created_at, getLocale())}</>}
                                     </p>
                                 )}
                             </article>
@@ -205,7 +211,7 @@ export function FollowUp({
                                     });
                                 }}
                             >
-                                <ReportField label="Criterion" topic="run.review.criterion">
+                                <ReportField label={t('Criterion')} topic="run.review.criterion">
                                     {(id) => (
                                         <Select
                                             ref={criterionInput}
@@ -216,7 +222,7 @@ export function FollowUp({
                                             onValueChange={(value) => review.setData('criterion', value)}
                                         >
                                             <Select.Option value="" disabled>
-                                                Choose a criterion
+                                                {t('Choose a criterion')}
                                             </Select.Option>
                                             {criteria.map((row) => (
                                                 <Select.Option key={row.key} value={criterionName(row)}>
@@ -226,7 +232,7 @@ export function FollowUp({
                                         </Select>
                                     )}
                                 </ReportField>
-                                <ReportField label="Expected verdict" topic="run.review.verdict">
+                                <ReportField label={t('Expected verdict')} topic="run.review.verdict">
                                     {(id) => (
                                         <Select
                                             id={id}
@@ -234,13 +240,13 @@ export function FollowUp({
                                             value={review.data.verdict}
                                             onValueChange={(value) => review.setData('verdict', value)}
                                         >
-                                            <Select.Option value="pass">Pass</Select.Option>
-                                            <Select.Option value="fail">Fail</Select.Option>
-                                            <Select.Option value="unverified">Unverified</Select.Option>
+                                            <Select.Option value="pass">{t('Pass')}</Select.Option>
+                                            <Select.Option value="fail">{t('Fail')}</Select.Option>
+                                            <Select.Option value="unverified">{t('Unverified')}</Select.Option>
                                         </Select>
                                     )}
                                 </ReportField>
-                                <ReportField label="Reason" topic="run.review.reason">
+                                <ReportField label={t('Reason')} topic="run.review.reason">
                                     {(id) => (
                                         <Textarea
                                             id={id}
@@ -252,7 +258,7 @@ export function FollowUp({
                                         />
                                     )}
                                 </ReportField>
-                                <ReportField label="Expected answer (optional)" topic="run.review.answer">
+                                <ReportField label={t('Expected answer (optional)')} topic="run.review.answer">
                                     {(id) => (
                                         <Textarea
                                             id={id}
@@ -265,7 +271,7 @@ export function FollowUp({
                                 </ReportField>
                                 <ErrorMessages errors={review.errors} />
                                 <Button type="submit" size="sm" loading={review.processing}>
-                                    Record review
+                                    {t('Record review')}
                                 </Button>
                             </form>
                         )}

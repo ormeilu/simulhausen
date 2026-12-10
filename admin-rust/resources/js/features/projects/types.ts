@@ -1,3 +1,5 @@
+import { t } from '@/i18n';
+
 export type Role = 'reader' | 'author' | 'admin';
 
 export interface Project {
@@ -55,8 +57,14 @@ export function canWrite(project: Project) {
     return project.role === 'author' || project.role === 'admin';
 }
 
+const roleNames = { reader: 'Reader', author: 'Author', admin: 'Admin' } as const;
+
+export function projectRoleLabel(role: Role) {
+    return t(roleNames[role] ?? role);
+}
+
 export function scenarioSourceLabel(source: string) {
-    if (source === 'admin') return 'Workspace';
+    if (source === 'admin') return t('Workspace');
     if (source === 'git') return 'Git';
     return source;
 }

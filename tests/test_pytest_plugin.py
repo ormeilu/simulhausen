@@ -231,6 +231,7 @@ def test_options_are_listed_in_help(pytester: pytest.Pytester) -> None:
         [
             "*scenario simulations (simulhausen):*",
             "*--sim-benchmark*",
+            "*--sim-locale={en,ru}*",
             "*--sim-report=PATH*",
             "*--sim-report-evidence*",
             "*--sim-report-md=PATH*",
@@ -511,6 +512,50 @@ def test_gate_warn_is_green_and_all_reports_show_the_policy(project: pytest.Pyte
     strict = project.runpytest_subprocess()
     strict.assert_outcomes(passed=1, failed=1)
     assert strict.ret == pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.mark.parametrize(("with_export_policy", "parallel"), [(False, False), (True, False), (True, True)])
+def test_pytest_locale_reaches_reports_and_baseline_comment(
+    project: pytest.Pytester, with_export_policy: bool, parallel: bool
+) -> None:
+    _policy_suite(project)
+    baseline = project.path / "base.json"
+    baseline.write_text('{"scenarios": []}', encoding="utf-8")
+    args = [
+        "--sim-locale=ru",
+        "--sim-gate=gate.toml",
+        "--sim-report=r.json",
+        "--sim-report-md=r.md",
+        "--sim-report-comment=comment.md",
+        f"--sim-report-baseline={baseline}",
+    ]
+    if parallel:
+        pytest.importorskip("xdist")
+        args += ["-n", "2"]
+    if with_export_policy:
+        policy = project.path / "export.toml"
+        policy.write_text('[evidence_export]\nomit_sections = ["dialogue"]\n', encoding="utf-8")
+        args.append(f"--sim-export-policy={policy}")
+
+    result = project.runpytest_subprocess(*args)
+
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=2)
+    terminal = result.stdout.str()
+    assert "Проверка набора: WARN" in terminal
+    assert "Симуляции: успешно 1/2 (50%)" in terminal
+    markdown = (project.path / "r.md").read_text(encoding="utf-8")
+    assert "Обзор сценариев" in markdown
+    assert "Доля успешных обычных сценариев ниже warn_below" in markdown
+    comment = (project.path / "comment.md").read_text(encoding="utf-8")
+    assert "### Сравнение с базовым запуском" in comment  # noqa: RUF001
+    assert "Новые" in comment
+    assert "pong" not in comment
+    assert ("<code>bad scenario</code>" not in comment) == with_export_policy
+    payload = json.loads((project.path / "r.json").read_text(encoding="utf-8"))
+    assert payload["gate"]["status"] == "warn"
+    assert payload["gate"]["reasons"] == ["Ordinary pass rate below warn_below"]
+    assert [row["status"] for row in payload["scenarios"]] == ["fail", "pass"]
 
 
 def test_gate_keeps_an_independent_assertion_on_the_same_failed_scenario(project: pytest.Pytester) -> None:

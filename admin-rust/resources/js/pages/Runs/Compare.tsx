@@ -1,5 +1,6 @@
+import { t } from '@/i18n';
 import DataTable from '@/components/DataTable';
-import { linkClass, mutedClass, panelClass, Status } from '@/components/run-report/report-ui';
+import { linkClass, mutedClass, panelClass, Status, statusLabel } from '@/components/run-report/report-ui';
 import { projectPath, type Job, type Project, type Run } from '@/components/run-report/contracts';
 import AppLayout from '@/layouts/AppLayout';
 import { Checkbox, Heading } from '@fluxui-dev/react';
@@ -59,7 +60,8 @@ function SideOutcome({
 }) {
     if (!status) return '—';
     const attempt = attempts?.find((row) => row.status === status) ?? attempts?.[0];
-    const label = attempt?.attempt == null ? 'Open attempt' : `Open attempt ${attempt.attempt}`;
+    const label =
+        attempt?.attempt == null ? t('Open attempt') : t('Open attempt {number}', { number: attempt.attempt });
 
     return (
         <div className="space-y-1">
@@ -69,10 +71,10 @@ function SideOutcome({
                     <Link
                         href={runPath + '?' + new URLSearchParams({ attempt: attempt.id })}
                         className={linkClass}
-                        aria-label={`${label} · ${side} · ${scenario} · ${attempt.status}`}
+                        aria-label={`${label} · ${side} · ${scenario} · ${statusLabel(attempt.status)}`}
                     >
                         {label}
-                        {attempt.status !== status && <> ({attempt.status})</>}
+                        {attempt.status !== status && <> ({statusLabel(attempt.status)})</>}
                     </Link>
                 </div>
             )}
@@ -98,20 +100,20 @@ export default function Compare({
     for (const comparison of comparisons) counts[outcomeGroup(comparison)]++;
     return (
         <AppLayout>
-            <Head title="Compare runs" />
+            <Head title={t('Compare runs')} />
             <div className="min-w-0 space-y-4 text-sm">
                 <header className="space-y-2">
                     <Link href={base} className={linkClass}>
-                        {project.name} / Runs
+                        {project.name} / {t('Runs')}
                     </Link>
                     <Heading level={1} size="2xl">
-                        Compare runs
+                        {t('Compare runs')}
                     </Heading>
                 </header>
                 <div className="grid gap-3 sm:grid-cols-2">
                     {[
-                        { run: left, label: 'Baseline' },
-                        { run: right, label: 'Selected run' },
+                        { run: left, label: t('Baseline') },
+                        { run: right, label: t('Selected run') },
                     ].map(({ run, label }) => {
                         const { id, name, status } = run;
                         return (
@@ -133,15 +135,19 @@ export default function Compare({
                 <section className={`${panelClass} space-y-3`} aria-labelledby="scenario-outcomes">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <Heading id="scenario-outcomes" level={2} size="lg">
-                            Scenario outcomes
+                            {t('Scenario outcomes')}
                         </Heading>
                         {!!comparisons.length && (
-                            <Checkbox label="Changes only" checked={changesOnly} onCheckedChange={setChangesOnly} />
+                            <Checkbox
+                                label={t('Changes only')}
+                                checked={changesOnly}
+                                onCheckedChange={setChangesOnly}
+                            />
                         )}
                     </div>
                     {!!comparisons.length && (
                         <ul
-                            aria-label="Comparison outcomes"
+                            aria-label={t('Comparison outcomes')}
                             className="grid grid-cols-2 gap-3 border-y border-zinc-200 py-3 dark:border-zinc-700 xl:grid-cols-4"
                         >
                             {Object.entries(groups).map(([key, { label, icon: Icon, color }]) => (
@@ -149,7 +155,7 @@ export default function Compare({
                                     <Icon className="size-4 shrink-0" />
                                     <span>
                                         <strong className="tabular-nums">{counts[key as keyof typeof counts]}</strong>{' '}
-                                        {label}
+                                        {t(label)}
                                     </span>
                                 </li>
                             ))}
@@ -157,19 +163,19 @@ export default function Compare({
                     )}
                     {displayed.length ? (
                         <DataTable
-                            label="Scenario outcomes"
+                            labelKey="Scenario outcomes"
                             rows={displayed}
                             rowKey={(row) => row.case_id || row.scenario_id}
                             columns={[
                                 {
                                     key: 'scenario',
-                                    label: 'Scenario',
+                                    label: t('Scenario'),
                                     value: (row) => row.scenario_id,
                                     render: (row) => <strong className="font-medium">{row.scenario_id}</strong>,
                                 },
                                 {
                                     key: 'baseline',
-                                    label: 'Baseline',
+                                    label: t('Baseline'),
                                     value: (row) => row.left?.status,
                                     render: (row) => (
                                         <SideOutcome
@@ -177,13 +183,13 @@ export default function Compare({
                                             attempts={row.left_attempts}
                                             runPath={base + '/runs/' + encodeURIComponent(left.id)}
                                             scenario={row.scenario_id}
-                                            side="Baseline"
+                                            side={t('Baseline')}
                                         />
                                     ),
                                 },
                                 {
                                     key: 'selected',
-                                    label: 'Selected run',
+                                    label: t('Selected run'),
                                     value: (row) => row.right?.status,
                                     render: (row) => (
                                         <SideOutcome
@@ -191,24 +197,28 @@ export default function Compare({
                                             attempts={row.right_attempts}
                                             runPath={base + '/runs/' + encodeURIComponent(right.id)}
                                             scenario={row.scenario_id}
-                                            side="Selected run"
+                                            side={t('Selected run')}
                                         />
                                     ),
                                 },
                                 {
                                     key: 'change',
-                                    label: 'Change',
+                                    label: t('Change'),
                                     value: (row) => labels[row.transition] ?? row.transition,
                                     render: (row) => (
                                         <>
                                             <strong className={groups[outcomeGroup(row)].color}>
-                                                {labels[row.transition] ?? row.transition}
+                                                {t(labels[row.transition] ?? row.transition)}
                                             </strong>
                                             {!!row.changes?.length && (
-                                                <p className={mutedClass}>{row.changes.join(', ')}</p>
+                                                <p className={mutedClass}>
+                                                    {row.changes.map((label) => t(label)).join(', ')}
+                                                </p>
                                             )}
                                             {!!row.target_changes?.length && (
-                                                <p className={mutedClass}>{row.target_changes.join(', ')}</p>
+                                                <p className={mutedClass}>
+                                                    {row.target_changes.map((label) => t(label)).join(', ')}
+                                                </p>
                                             )}
                                         </>
                                     ),
@@ -217,7 +227,7 @@ export default function Compare({
                         />
                     ) : (
                         <p className={mutedClass}>
-                            {comparisons.length ? 'No scenario changes.' : 'No scenario outcomes to compare.'}
+                            {comparisons.length ? t('No scenario changes.') : t('No scenario outcomes to compare.')}
                         </p>
                     )}
                 </section>

@@ -1,3 +1,4 @@
+import { getLocale, t } from '@/i18n';
 import AppLayout from '@/layouts/AppLayout';
 import { timestamp } from '@/features/projects/timestamp.js';
 import { Button, Heading, Select } from '@fluxui-dev/react';
@@ -35,6 +36,7 @@ import {
     panelClass,
     ReportField,
     Status,
+    statusLabel,
 } from '@/components/run-report/report-ui';
 import { RunDetails } from '@/components/run-report/RunDetails';
 import { RunTrace } from '@/components/run-report/RunTrace';
@@ -63,7 +65,7 @@ const noEvaluatedReplies: number[] = [];
 export default function Show(props: ShowProps) {
     return (
         <AppLayout>
-            <Head title={props.run.name || 'Run'} />
+            <Head title={props.run.name || t('Run')} />
             <RunReport key={props.run.id} {...props} />
         </AppLayout>
     );
@@ -82,30 +84,36 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
     const source = job?.source_comparison;
     const sourceRun = source ? source.source_run_id : run.source_attempt_run_id;
     const sourceAttempt = source?.source_job_id ?? job?.source_job_id;
+    const operation = job?.operation;
+    const operationName = operation && operationNames[operation];
 
     return (
         <div className="min-w-0 space-y-4 text-sm">
             <header className="flex flex-wrap items-end justify-between gap-3">
                 <div className="min-w-0 space-y-2">
                     <Link href={base} className={linkClass}>
-                        {project.name} / Runs
+                        {project.name} / {t('Runs')}
                     </Link>
                     <div className="flex flex-wrap items-center gap-2">
                         <Heading level={1} size="2xl" className="wrap-anywhere">
-                            {run.name || 'Scenario run'}
+                            {run.name || t('Scenario run')}
                         </Heading>
                         <Status value={run.status} />
                     </div>
                     <div className={`flex flex-wrap gap-x-4 gap-y-1 ${mutedClass}`}>
-                        {job?.operation && (
+                        {operation && (
                             <span>
-                                {job.manifest?.suite
-                                    ? 'Pytest suite execution'
-                                    : (operationNames[job.operation] ?? job.operation)}
+                                {job?.manifest?.suite
+                                    ? t('Pytest suite execution')
+                                    : operationName
+                                      ? t(operationName)
+                                      : operation}
                             </span>
                         )}
-                        {run.created_at && <time dateTime={run.created_at}>{timestamp(run.created_at)}</time>}
-                        {jobs.length > 1 && <span>{jobs.length} attempts</span>}
+                        {run.created_at && (
+                            <time dateTime={run.created_at}>{timestamp(run.created_at, getLocale())}</time>
+                        )}
+                        {jobs.length > 1 && <span>{t('{count} attempts', { count: jobs.length })}</span>}
                     </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -120,16 +128,16 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
                                     (sourceAttempt ? '?' + new URLSearchParams({ attempt: sourceAttempt }) : '')
                                 }
                             >
-                                Open source attempt
+                                {t('Open source attempt')}
                             </Button>
                             <Button size="sm" href={compare(sourceRun)}>
-                                Compare with source run
+                                {t('Compare with source run')}
                             </Button>
                         </>
                     )}
                     {run.previous_passing_id && (
                         <Button size="sm" href={compare(run.previous_passing_id)}>
-                            Compare with last pass
+                            {t('Compare with last pass')}
                         </Button>
                     )}
                 </div>
@@ -137,7 +145,7 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
             <RunDetails key={job?.id} run={run} job={job} projectSlug={project.slug} />
             {live && contact && (
                 <p className={mutedClass}>
-                    Last runner contact <time dateTime={contact}>{timestamp(contact)}</time>
+                    {t('Last runner contact')} <time dateTime={contact}>{timestamp(contact, getLocale())}</time>
                 </p>
             )}
             {run.gate && <ReleaseDecision gate={run.gate} jobs={jobs} path={path} />}
@@ -146,12 +154,12 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
                     className="rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
                     role="status"
                 >
-                    Connection interrupted. Showing the latest received events.
+                    {t('Connection interrupted. Showing the latest received events.')}
                 </p>
             )}
             {jobs.length > 1 && (
                 <div className="max-w-xl">
-                    <ReportField label="Attempt" topic="run.attempt">
+                    <ReportField label={t('Attempt')} topic="run.attempt">
                         {(id) => (
                             <Select
                                 id={id}
@@ -160,8 +168,13 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
                             >
                                 {jobs.map((row) => (
                                     <Select.Option key={row.id} value={row.id}>
-                                        {row.scenario_id} · attempt {row.attempt || 1}/{row.attempt_count || 1} ·{' '}
-                                        {row.status} · {row.id.slice(0, 8)}
+                                        {t('{scenario} · attempt {number}/{total} · {status} · {id}', {
+                                            scenario: row.scenario_id,
+                                            number: row.attempt || 1,
+                                            total: row.attempt_count || 1,
+                                            status: statusLabel(row.status),
+                                            id: row.id.slice(0, 8),
+                                        })}
                                     </Select.Option>
                                 ))}
                             </Select>
@@ -300,7 +313,7 @@ function AttemptReport({
 
     return (
         <div className="grid min-w-0 gap-4">
-            {job.manifest?.suite && (
+            {job?.manifest?.suite && (
                 <PytestSuiteReport
                     report={
                         pytestReport ? { url: artifactUrl(pytestReport), size: Number(pytestReport.size) } : undefined
@@ -332,7 +345,7 @@ function AttemptReport({
                     reviewLink={
                         canOpenReview
                             ? {
-                                  label: canAct ? 'Review this criterion' : 'Read human reviews',
+                                  label: canAct ? t('Review this criterion') : t('Read human reviews'),
                                   onFollow: () => {
                                       setReviewOpen(true);
                                       setReviewFocus({ criterion: reviewName });
@@ -379,11 +392,11 @@ function AttemptReport({
                 {(files.length > 0 || snapshots.length > 0) && (
                     <section className={panelClass}>
                         <Heading level={2} size="lg" className="mb-2 flex items-center gap-2">
-                            <DocumentDuplicateIcon className="size-5 shrink-0" /> Run evidence
+                            <DocumentDuplicateIcon className="size-5 shrink-0" /> {t('Run evidence')}
                         </Heading>
                         {!!snapshots.length && (
                             <Disclosure
-                                label="World snapshots"
+                                label={t('World snapshots')}
                                 topic="report.snapshots"
                                 count={snapshots.length}
                                 open={snapshotsOpen}
@@ -406,7 +419,7 @@ function AttemptReport({
                             </Disclosure>
                         )}
                         {!!files.length && (
-                            <Disclosure label="Evidence files" topic="report.artifacts" count={files.length}>
+                            <Disclosure label={t('Evidence files')} topic="report.artifacts" count={files.length}>
                                 <ul className="space-y-2">
                                     {files.map((file) => (
                                         <li key={file.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -417,7 +430,7 @@ function AttemptReport({
                                             >
                                                 <ArrowDownTrayIcon className="size-4 shrink-0" /> {file.name}
                                             </a>
-                                            <span className={mutedClass}>{file.size} bytes</span>
+                                            <span className={mutedClass}>{t('{size} bytes', { size: file.size })}</span>
                                         </li>
                                     ))}
                                 </ul>
@@ -428,7 +441,7 @@ function AttemptReport({
                 {showFollowUp && (
                     <section className={panelClass}>
                         <Heading level={2} size="lg" className="mb-2 flex items-center gap-2">
-                            <ClipboardDocumentListIcon className="size-5 shrink-0" /> Follow-up
+                            <ClipboardDocumentListIcon className="size-5 shrink-0" /> {t('Follow-up')}
                         </Heading>
                         <FollowUp
                             job={job}

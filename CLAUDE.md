@@ -7,7 +7,11 @@ framework through `simulhausen/frameworks/`, or an HTTP API), an LLM judge grade
 
 - Gate before every commit: `just ci` (ruff, ruff format check, ty, pytest with coverage). `just precommit` runs
   the prek hooks.
-- English everywhere: code, docstrings, prompts, reports, docs.
+- English is the default product language. Ship English and Russian together for every new UI label,
+  validation message, accessible name, and human-readable report. Use the existing message catalogs,
+  localize complete messages with named placeholders, and test both locales.
+- Keep code, documentation and model prompts in English. Preserve user content, recorded evidence,
+  protocol values, machine-readable reports and identifiers verbatim. See [localization](docs/development/localization.md).
 - Python 3.12 is the floor and ty targets it, so 3.13+ stdlib APIs fail the gate. PEP 695 generics and `type`
   aliases are fine.
 - Runtime deps stay at agno, pydantic and rich. LangWatch, litellm and OpenTelemetry stay out of a plain install:

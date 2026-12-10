@@ -85,6 +85,6 @@ class ExportSession:
             raise EvidenceExportError("pytest attempt capture exceeds the 32 MiB session export limit")
         self.staged.extend(attempts)
 
-    def publish(self) -> None:
+    def publish(self, *, locale: str) -> None:
         for directory, data in self.staged:
-            _publish_attempt(Path(directory), json.loads(data), self.redactor)
+            _publish_attempt(Path(directory), json.loads(data), self.redactor, locale=locale)

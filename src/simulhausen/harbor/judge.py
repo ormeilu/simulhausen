@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
 from simulhausen import __version__
+from simulhausen._report_locale import ReportMessages
 from simulhausen.agents import JudgeAgent
 from simulhausen.events import _attempt, _set_verdict, _span
 from simulhausen.exceptions import SimulationHarnessError
@@ -31,7 +32,7 @@ from simulhausen.harbor.models import resolve_model
 from simulhausen.harbor.paths import RESULT_FILE, REWARD_FILE, TRANSCRIPT_MARKDOWN_FILE
 from simulhausen.harbor.registered_checks import evaluate_registered
 from simulhausen.harbor.spec import JudgeCheckpointSpec, RegisteredCheck, SnapshotEqualsCheck
-from simulhausen.harbor.transcript import FILTERED_TRANSCRIPT_FORMAT, transcript_markdown, write_json, write_text
+from simulhausen.harbor.transcript import FILTERED_TRANSCRIPT_FORMAT, _transcript_markdown, write_json, write_text
 from simulhausen.reporting import ScenarioRecord, collector, serialize_records
 from simulhausen.types import CriterionVerdict, ScenarioResult, ScenarioStatus
 
@@ -196,29 +197,30 @@ class Judgement:
             "record": serialize_records([ScenarioRecord(result=result)])[0],
         }
 
-    def markdown(self) -> str:
+    def markdown(self, *, locale: str = "en") -> str:
         """The outcome as markdown, for the top of the verifier's `transcript.md`."""
-        return _judgement_markdown(self.result, self.criteria, self.checks)
+        return _judgement_markdown(self.result, self.criteria, self.checks, ReportMessages(locale))
 
 
 def _judgement_markdown(
     result: ScenarioResult,
     criteria: list[GradedCriterion],
     checks: list[CheckOutcome],
+    msg: ReportMessages,
     *,
     redact: Callable[[str], str] = str,
     redact_reasoning: Callable[[str], str] = str,
 ) -> str:
-    lines = [f"## Outcome: {result.status.value.upper()}", ""]
+    lines = ["## " + msg("Outcome: {status}", status=result.status.value.upper()), ""]
     if result.success:
         if result.reasoning:
             lines += [redact_reasoning(result.reasoning), ""]
     elif reason := result.failure_summary():
         lines += [redact(reason), ""]
     if criteria:
-        lines.append("### Criteria")
+        lines.append("### " + msg("Criteria"))
         for graded in criteria:
-            where = f" (checkpoint script[{graded.step}])" if graded.step is not None else ""
+            where = " " + msg("(checkpoint script[{step}])", step=graded.step) if graded.step is not None else ""
             verdict = graded.verdict
             lines.append(
                 f"- {_MARK[verdict.status]} {graded.number}. {redact(verdict.criterion)}{where}: "
@@ -228,12 +230,12 @@ def _judgement_markdown(
     if (score := result.judge_score) is not None:
         mark = _MARK["passed" if score.passed else "failed"]
         reason = redact_reasoning(score.reasoning) if score.reasoning else "-"
-        summary = f"{mark} {score.raw_score}/10, threshold {score.threshold}: {reason}"
-        lines += ["### Judge score", "", summary, ""]
+        summary = msg("{score}/10, threshold {threshold}", score=score.raw_score, threshold=score.threshold)
+        lines += ["### " + msg("Judge score"), "", f"{mark} {summary}: {reason}", ""]
     if checks:
-        lines.append("### Checks")
+        lines.append("### " + msg("Checks"))
         for check in checks:
-            where = f" (script[{check.step}])" if check.step is not None else ""
+            where = " " + msg("(script[{step}])", step=check.step) if check.step is not None else ""
             reasoning = f": {redact_reasoning(check.reasoning)}" if check.reasoning else ""
             lines.append(f"- {_MARK[check.status]} {check.number}. {redact(check.label)}{where}{reasoning}")
     return "\n".join(lines).rstrip() + "\n"
@@ -568,17 +570,19 @@ def remove_stale_results(out_dir: Path) -> None:
 
 
 def write_judge_outputs(
-    out_dir: Path, judgement: Judgement, mode: RewardMode = "binary", warn: WarnReward = "skip"
+    out_dir: Path, judgement: Judgement, mode: RewardMode = "binary", warn: WarnReward = "skip", *, locale: str = "en"
 ) -> dict[str, int | float] | None:
     """Write ``simulhausen-result.json``, ``transcript.md`` and, last, ``reward.json``.
 
     Returns the reward written, ``None`` when a WARN wrote none.
     """
+    msg = ReportMessages(locale)
     remove_stale_results(out_dir)
     reward = judgement.reward(mode, warn)
     write_json(out_dir / RESULT_FILE, judgement.to_json_dict(reward))
     if judgement.transcript is not None:
-        write_text(out_dir / TRANSCRIPT_MARKDOWN_FILE, transcript_markdown(judgement.transcript, judgement.markdown()))
+        outcome = judgement.markdown(locale=locale)
+        write_text(out_dir / TRANSCRIPT_MARKDOWN_FILE, _transcript_markdown(judgement.transcript, outcome, msg))
     if reward is not None:
         # Last: Harbor reads this file as the verdict.
         write_json(out_dir / REWARD_FILE, reward)

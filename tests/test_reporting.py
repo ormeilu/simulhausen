@@ -7,7 +7,7 @@ from agno.models.message import MessageReferences
 from agno.models.response import ToolExecution
 
 import simulhausen as sim
-from simulhausen.policy import GatePolicy, evaluate
+from simulhausen.policy import CaseRule, GatePolicy, evaluate
 from simulhausen.reporting import (
     FAILURE_REASON_LIMIT,
     REPORT_MARKER,
@@ -554,6 +554,67 @@ def test_render_console_keeps_square_brackets_in_user_text(
     assert "mentions [search] results" in out
 
 
+def test_russian_reports_translate_labels_and_keep_user_content(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "400")
+    sim.configure(user_name="QA user", agent_name="Agent Under Test")
+    result = _result(
+        "Scenario | <customer>",
+        success=False,
+        failure_reason="No response [from target]",
+        reasoning="Judge summary from the model",
+        verdicts=[_verdict("failed", "Must greet User")],
+    )
+    result.attempt_id = "attempt-id"
+    records = _records(result)
+    gate = evaluate(
+        GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name=result.name, critical=True)]), records
+    )
+    machine_json = to_json(records, gate=gate)
+
+    markdown = to_markdown(records, gate=gate, locale="ru")
+    assert markdown.startswith(REPORT_MARKER + "\n## Проверка набора: FAIL")
+    assert "📋 <b>Обзор сценариев</b>" in markdown
+    assert "### 📊 Итоги" in markdown
+    assert "<b>Scenario | &lt;customer&gt;</b>" in markdown
+    assert "Критический сценарий test_file.py::test_0 / Scenario \\| &lt;customer&gt;: сбой продукта" in markdown
+    assert "No response [from target]" in markdown
+    assert "Must greet User" in markdown
+    assert "**Вывод судьи:** _Judge summary from the model_" in markdown
+    assert "QA user: hi\nAgent Under Test: hello" in markdown
+
+    comment = to_comment(records, gate=gate, locale="ru")
+    assert "Попытки: 0 PASS, 1 FAIL, 0 WARN." in comment
+    assert "Критический сбой продукта" in comment
+    assert "(попытка <code>attempt-id</code>)" in comment
+    assert "Must greet User" not in comment
+    assert "No response [from target]" not in comment
+
+    render_console(records, gate=gate, locale="ru")
+    terminal = capsys.readouterr().out
+    assert "Симуляции: успешно 0/1 (0%)" in terminal
+    assert "Критерии и оценки судьи" in terminal
+    assert "Итоги: доля успешных" in terminal
+    assert "No response [from target]" in terminal
+    assert to_markdown(records, gate=gate) == to_markdown(records, gate=gate, locale="en")
+    assert to_json(records, gate=gate) == machine_json
+
+
+def test_russian_reports_preserve_custom_gate_messages_that_match_catalog_keys() -> None:
+    records = _records(_result(success=False))
+    gate = evaluate(GatePolicy(), records)
+    [case] = gate.cases
+    gate = replace(gate, reasons=["Summary"], cases=[replace(case, reason="Unknown provenance")])
+
+    markdown = to_markdown(records, gate=gate, locale="ru")
+    assert "- Summary\n" in markdown
+    assert "(Unknown provenance)" in markdown
+    comment = to_comment(records, gate=gate, locale="ru")
+    assert "\nSummary\n" in comment
+    assert "- Unknown provenance:" in comment
+
+
 # -- usage and trials ---------------------------------------------------------
 
 
@@ -603,6 +664,11 @@ def test_markdown_shows_usage_trials_and_reliability() -> None:
     assert "| steady | 2 | 2 | 0 | 0 | 100% | 1.00 |" in text
     assert "| shaky | 1 | 0 | 0 | 1 | - | - |" in text
     assert "| Agent usage | 1,249 tokens (1,010 in / 239 out), 3 model request(s), $0.0123 |" in text
+    russian = to_markdown(_trial_records(), locale="ru")
+    assert "1\u202f249 ток. (вход: 1\u202f010 / выход: 239)" in russian
+    assert "$0,0123" in russian
+    assert "| flaky 🎲 | 3 | 2 | 1 | 0 | 67% | 0,00 |" in russian
+    assert "2,5 с" in russian  # noqa: RUF001
     assert "| Reliability | 3 scenario(s) played in trials, 1 flaky |" in text
 
 

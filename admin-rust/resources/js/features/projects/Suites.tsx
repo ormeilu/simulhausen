@@ -1,6 +1,8 @@
+import { getLocale, t } from '@/i18n';
 import { Badge, Button, Card, Checkbox, Heading, Input, Text, Textarea } from '@fluxui-dev/react';
 import { useForm } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
+import { declarationError } from '../declarations/declarationError';
 import { Field, FormErrors } from '../declarations/Fields';
 import { scenarioSourceLabel, type ScenarioSummary, type Suite } from './types';
 
@@ -28,9 +30,9 @@ export default function Suites({
                             form.post(base + '/suites', { onSuccess: () => form.reset() });
                         }}
                     >
-                        <Heading level={2}>New suite</Heading>
+                        <Heading level={2}>{t('New suite')}</Heading>
                         <div className="flex flex-wrap items-end gap-3">
-                            <Field label="Suite name" help="project.suite.name">
+                            <Field label={t('Suite name')} help="project.suite.name">
                                 {(id) => (
                                     <Input
                                         id={id}
@@ -42,7 +44,7 @@ export default function Suites({
                                 )}
                             </Field>
                             <Button type="submit" loading={form.processing}>
-                                Create suite
+                                {t('Create suite')}
                             </Button>
                         </div>
                         <FormErrors errors={form.errors} />
@@ -61,7 +63,7 @@ export default function Suites({
                     close={() => setEditing(null)}
                 />
             ))}
-            {!suites.length && <Text>No suites yet.</Text>}
+            {!suites.length && <Text>{t('No suites yet.')}</Text>}
         </div>
     );
 }
@@ -92,7 +94,7 @@ function SuiteCard({
                 {writable && (
                     <div className="flex flex-wrap gap-2">
                         <Button type="button" onClick={edit}>
-                            Select members
+                            {t('Select members')}
                         </Button>
                         <Button
                             type="button"
@@ -101,7 +103,7 @@ function SuiteCard({
                             disabled={editing}
                             onClick={() => publish.post(endpoint + '/publish', { preserveScroll: true })}
                         >
-                            Publish suite
+                            {t('Publish suite')}
                         </Button>
                     </div>
                 )}
@@ -110,14 +112,18 @@ function SuiteCard({
             {editing ? (
                 <SelectionForm suite={suite} scenarios={scenarios} endpoint={endpoint} close={close} />
             ) : (
-                <Text>{suite.members?.length ?? 0} selected scenarios</Text>
+                <Text>
+                    {t('Selected scenarios: {count}', {
+                        count: (suite.members?.length ?? 0).toLocaleString(getLocale()),
+                    })}
+                </Text>
             )}
             {!!suite.releases?.length && (
                 <ul className="flex flex-wrap gap-3 text-sm">
                     {suite.releases.map((release) => (
                         <li key={release.id}>
                             <a className="underline underline-offset-2" href={endpoint + '/manifest/' + release.id}>
-                                Export suite v{release.version}
+                                {t('Export suite v{version}', { version: release.version })}
                             </a>
                         </li>
                     ))}
@@ -151,7 +157,7 @@ function SelectionForm({
             policy = JSON.parse(form.data.policy);
             if (!policy || typeof policy !== 'object') throw new Error('Enter a JSON policy.');
         } catch (problem) {
-            form.setError('policy', problem instanceof Error ? problem.message : 'The policy could not be read.');
+            form.setError('policy', declarationError(problem, 'The policy could not be read.'));
             return;
         }
         form.transform((data) => ({
@@ -214,13 +220,16 @@ function SelectionForm({
                                         ])
                                     }
                                 >
-                                    Replace {scenario.name} ({scenarioSourceLabel(scenario.source)}) with{' '}
-                                    {scenarioSourceLabel(copy.source)} copy
+                                    {t('Replace {scenario} ({source}) with {replacement} copy', {
+                                        scenario: scenario.name,
+                                        source: scenarioSourceLabel(scenario.source),
+                                        replacement: scenarioSourceLabel(copy.source),
+                                    })}
                                 </Button>
                             ))}
                     </div>
                 ))}
-            <Field label="Release policy (JSON)" help="project.suite.policy">
+            <Field label={t('Release policy (JSON)')} help="project.suite.policy">
                 {(id) => (
                     <Textarea
                         id={id}
@@ -238,10 +247,10 @@ function SelectionForm({
             <FormErrors errors={form.errors} />
             <div className="flex gap-2">
                 <Button type="submit" variant="primary" loading={form.processing}>
-                    Save selection
+                    {t('Save selection')}
                 </Button>
                 <Button type="button" variant="ghost" disabled={form.processing} onClick={close}>
-                    Cancel
+                    {t('Cancel')}
                 </Button>
             </div>
         </form>

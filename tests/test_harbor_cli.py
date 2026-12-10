@@ -598,3 +598,34 @@ def test_export_errors_exit_1(scenario_file: Path, tmp_path: Path, capsys: pytes
 
     assert code == EXIT_USAGE
     assert "--env 'BAD-NAME' is not an environment variable name" in capsys.readouterr().err
+
+
+def test_russian_transcripts_via_harbor_cli(tmp_path: Path) -> None:
+    scenario = {
+        "id": "test-transcript",
+        "name": "Scenario",
+        "description": "Original description.",
+        "target": TARGET,
+        "checks": [{"type": "reply_contains", "text": "Summary"}],
+        "script": [{"user": "Summary"}, {"agent": True}],
+    }
+    spec = write_scenarios(tmp_path / "s.json", scenario)
+    transcript = tmp_path / "play" / "transcript.json"
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).parent)}
+    for mode in ("play", "judge", "run"):
+        output = tmp_path / mode
+        args = ["harbor", mode, "--scenario", str(spec), "--out", str(output), "--locale", "ru"]
+        if mode == "judge":
+            args += ["--transcript", str(transcript)]
+        completed = subprocess.run(
+            [sys.executable, "-m", "simulhausen", *args], env=env, capture_output=True, encoding="utf-8", check=False
+        )
+        assert completed.returncode == EXIT_OK, completed.stderr
+        markdown = (output / "transcript.md").read_text(encoding="utf-8")
+        assert markdown.startswith("# Scenario\n\nOriginal description.\n")
+        assert "## Диалог" in markdown and "**Пользователь**\n\nSummary" in markdown
+        if mode != "play":
+            assert "## Результат: PASS" in markdown
+            assert _json(output / "reward.json") == {"reward": 1}
+            assert _json(output / "simulhausen-result.json")["status"] == "pass"
+    assert _json(transcript)["messages"][0]["content"] == "Summary"

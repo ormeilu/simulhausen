@@ -1,3 +1,4 @@
+import { getLocale, t } from '@/i18n';
 import { Button, Heading, Input, Select, Text, Textarea } from '@fluxui-dev/react';
 import { ArrowDownIcon, ArrowUpIcon } from '@fluxui-dev/react/icons';
 import { useId, useState, type ReactNode } from 'react';
@@ -48,7 +49,7 @@ function Section({ id, title, count, children }: { id: string; title: string; co
                 <Heading level={3} id={id + '-heading'}>
                     {title}
                 </Heading>
-                {count !== undefined && <Text size="sm">{count}</Text>}
+                {count !== undefined && <Text size="sm">{count.toLocaleString(getLocale())}</Text>}
             </div>
             {children}
         </section>
@@ -76,10 +77,12 @@ export default function VisualEditor({
     const readonly = !writable || disabled;
 
     function nameError(group: Group, entries: Table, name: string, previous?: string) {
-        if (!name && 'nameLabel' in group) return `Enter a ${group.nameLabel.toLowerCase()}.`;
+        if (!name && 'nameLabel' in group) {
+            return t(group.id === 'generators' ? 'Enter a generator output name.' : 'Enter a participant name.');
+        }
         if (group.id === 'participants' && reservedParticipantNames.includes(name))
-            return `“${name}” is reserved for the built-in participants.`;
-        if (name !== previous && Object.hasOwn(entries, name)) return `“${name}” is already in use.`;
+            return t('“{name}” is reserved for the built-in participants.', { name });
+        if (name !== previous && Object.hasOwn(entries, name)) return t('“{name}” is already in use.', { name });
         return '';
     }
 
@@ -178,12 +181,13 @@ export default function VisualEditor({
             <Section
                 key={group.id}
                 id={`editor-${group.id}`}
-                title={group.title}
+                title={t(group.title)}
                 count={valid ? entries.length : undefined}
             >
-                {!valid && <Text>Open Source to edit this declaration.</Text>}
+                {!valid && <Text>{t('Open Source to edit this declaration.')}</Text>}
                 {entries.map(([key, value], index) => {
                     const row = describeRow(group.id, key, value);
+                    const rowTitle = keyed ? row.title : t(row.title);
                     const candidate = `${group.id}-${key}`;
                     let identity = candidate + '-value';
                     if (typeof value === 'object' && value !== null) {
@@ -206,7 +210,7 @@ export default function VisualEditor({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                     {group.id === 'script' && <Text size="sm">{index + 1}</Text>}
-                                    <strong className="wrap-anywhere">{row.title}</strong>
+                                    <strong className="wrap-anywhere">{rowTitle}</strong>
                                 </div>
                                 {writable && (
                                     <div className="flex flex-wrap gap-1">
@@ -217,7 +221,7 @@ export default function VisualEditor({
                                                     size="xs"
                                                     variant="ghost"
                                                     icon={ArrowUpIcon}
-                                                    aria-label={`Move step ${index + 1} up`}
+                                                    aria-label={t('Move step {index} up', { index: index + 1 })}
                                                     disabled={disabled || index === 0}
                                                     onClick={() => move(index, -1)}
                                                 />
@@ -226,7 +230,7 @@ export default function VisualEditor({
                                                     size="xs"
                                                     variant="ghost"
                                                     icon={ArrowDownIcon}
-                                                    aria-label={`Move step ${index + 1} down`}
+                                                    aria-label={t('Move step {index} down', { index: index + 1 })}
                                                     disabled={disabled || index === list.length - 1}
                                                     onClick={() => move(index, 1)}
                                                 />
@@ -237,18 +241,18 @@ export default function VisualEditor({
                                             size="xs"
                                             variant="ghost"
                                             color="red"
-                                            aria-label={`Remove ${row.title}`}
+                                            aria-label={t('Remove {name}', { name: rowTitle })}
                                             disabled={disabled}
                                             onClick={() => remove(key, identity)}
                                         >
-                                            Remove
+                                            {t('Remove')}
                                         </Button>
                                     </div>
                                 )}
                             </div>
-                            {row.detail && <Text size="sm">{row.detail}</Text>}
+                            {row.detail && <Text size="sm">{t(row.detail)}</Text>}
                             {nameLabel && (
-                                <Field label={nameLabel} help={`editor.group.name.${group.id}`}>
+                                <Field label={t(nameLabel)} help={`editor.group.name.${group.id}`}>
                                     {(id) => (
                                         <Input
                                             key={key}
@@ -280,7 +284,7 @@ export default function VisualEditor({
                                 ))
                             ) : (
                                 <JsonField
-                                    label="Declaration (JSON)"
+                                    label={t('Declaration (JSON)')}
                                     help="editor.raw"
                                     disabled={readonly}
                                     value={value}
@@ -297,7 +301,9 @@ export default function VisualEditor({
                     <div className="flex flex-wrap items-end gap-3">
                         {(group.id === 'generators' || group.id === 'participants') && (
                             <Field
-                                label={`New ${group.nameLabel.toLowerCase()}`}
+                                label={t(
+                                    group.id === 'generators' ? 'New generator output name' : 'New participant name',
+                                )}
                                 help={`editor.group.newName.${group.id}`}
                             >
                                 {(id) => (
@@ -311,7 +317,7 @@ export default function VisualEditor({
                             </Field>
                         )}
                         {group.choices && (
-                            <Field label={group.choiceLabel ?? 'Type'} help={`editor.group.choice.${group.id}`}>
+                            <Field label={t(group.choiceLabel ?? 'Type')} help={`editor.group.choice.${group.id}`}>
                                 {(id) => (
                                     <Select
                                         id={id}
@@ -323,7 +329,7 @@ export default function VisualEditor({
                                     >
                                         {Object.entries(group.choices ?? {}).map(([value, kind]) => (
                                             <option value={value} key={value}>
-                                                {kind.label}
+                                                {t(kind.label)}
                                             </option>
                                         ))}
                                     </Select>
@@ -331,7 +337,7 @@ export default function VisualEditor({
                             </Field>
                         )}
                         {group.id === 'script' && selected.script === 'check' && (
-                            <Field label="Checkpoint check type" help="editor.checkpoint">
+                            <Field label={t('Checkpoint check type')} help="editor.checkpoint">
                                 {(id) => (
                                     <Select
                                         id={id}
@@ -343,7 +349,7 @@ export default function VisualEditor({
                                     >
                                         {Object.entries(checkKinds).map(([value, kind]) => (
                                             <option value={value} key={value}>
-                                                {kind.label}
+                                                {t(kind.label)}
                                             </option>
                                         ))}
                                     </Select>
@@ -351,7 +357,7 @@ export default function VisualEditor({
                             </Field>
                         )}
                         <Button type="button" disabled={disabled} onClick={add}>
-                            {group.addLabel}
+                            {t(group.addLabel)}
                         </Button>
                     </div>
                 )}
@@ -361,9 +367,9 @@ export default function VisualEditor({
 
     return (
         <div className="space-y-6">
-            <Section id="scenario-details" title="Scenario setup">
+            <Section id="scenario-details" title={t('Scenario setup')}>
                 <div className="grid gap-3 sm:grid-cols-2">
-                    <Field label="Name" help="editor.name">
+                    <Field label={t('Name')} help="editor.name">
                         {(id) => (
                             <Input
                                 id={id}
@@ -376,7 +382,7 @@ export default function VisualEditor({
                         )}
                     </Field>
                     {target && (
-                        <Field label="Registered target" help="editor.target">
+                        <Field label={t('Registered target')} help="editor.target">
                             {(id) => (
                                 <Input
                                     id={id}
@@ -390,7 +396,7 @@ export default function VisualEditor({
                         </Field>
                     )}
                 </div>
-                <Field label="User goal and known facts" help="editor.goal">
+                <Field label={t('User goal and known facts')} help="editor.goal">
                     {(id) => (
                         <Textarea
                             id={id}
@@ -401,7 +407,7 @@ export default function VisualEditor({
                         />
                     )}
                 </Field>
-                <Field label="Simulated user persona" help="editor.persona">
+                <Field label={t('Simulated user persona')} help="editor.persona">
                     {(id) => (
                         <Textarea
                             id={id}
@@ -417,9 +423,9 @@ export default function VisualEditor({
                     )}
                 </Field>
             </Section>
-            <Section id="scenario-world" title="World data">
+            <Section id="scenario-world" title={t('World data')}>
                 {scenario.world == null || world ? (
-                    <Field label="Random seed (optional)" help="editor.seed">
+                    <Field label={t('Random seed (optional)')} help="editor.seed">
                         {(id) => (
                             <Input
                                 id={id}
@@ -444,7 +450,7 @@ export default function VisualEditor({
                         )}
                     </Field>
                 ) : (
-                    <Text>Open Source to edit this world declaration.</Text>
+                    <Text>{t('Open Source to edit this world declaration.')}</Text>
                 )}
             </Section>
             {groups.filter((group) => group.id !== 'generators' || scenario.world == null || world).map(groupSection)}
@@ -455,10 +461,10 @@ export default function VisualEditor({
                     ))}
                 </datalist>
             ))}
-            <Section id="scenario-criteria" title="Criteria for the judge" count={criteria?.length}>
+            <Section id="scenario-criteria" title={t('Criteria for the judge')} count={criteria?.length}>
                 {criteria?.map((criterion, index) => (
                     <div className="flex items-end gap-3 [&>div]:grow" key={index}>
-                        <Field label={`Criterion ${index + 1}`} help="editor.criterion">
+                        <Field label={t('Criterion {index}', { index: index + 1 })} help="editor.criterion">
                             {(id) => (
                                 <Textarea
                                     id={id}
@@ -489,19 +495,19 @@ export default function VisualEditor({
                                     })
                                 }
                             >
-                                Remove
+                                {t('Remove')}
                             </Button>
                         )}
                     </div>
                 ))}
-                {scenario.criteria != null && !criteria && <Text>Open Source to edit these criteria.</Text>}
+                {scenario.criteria != null && !criteria && <Text>{t('Open Source to edit these criteria.')}</Text>}
                 {writable && (criteria || scenario.criteria == null) && (
                     <Button
                         type="button"
                         disabled={disabled}
                         onClick={() => onUpdate({ ...scenario, criteria: [...(criteria ?? []), ''] })}
                     >
-                        Add criterion
+                        {t('Add criterion')}
                     </Button>
                 )}
             </Section>

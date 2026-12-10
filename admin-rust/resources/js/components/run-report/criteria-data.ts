@@ -26,14 +26,6 @@ export function criteriaFor(job: Job): Criterion[] {
     ];
 }
 
-export function criterionTitle(row: Pick<Criterion, 'name' | 'snapshot' | 'definition' | 'type' | 'label'>) {
-    if (row.name) return row.name;
-    const snapshot = row.snapshot ?? row.definition?.snapshot;
-    if (row.type === 'snapshot_equals' && snapshot) return 'Snapshot · ' + snapshot;
-    if (isReplyCriterion(row)) return 'Agent reply check';
-    return row.label;
-}
-
 export function criterionName(criterion: Criterion) {
     return criterion.name || criterion.label;
 }

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 from uuid import UUID
 
+from simulhausen._report_locale import ReportMessages
 from simulhausen.config import get_config
 from simulhausen.types import (
     CriterionVerdict,
@@ -197,21 +198,26 @@ def _total_usage(results: list[ScenarioResult]) -> Usage | None:
     return total
 
 
-def _usage_text(usage: Usage) -> str:
+def _usage_text(usage: Usage, msg: ReportMessages) -> str:
     """``12,345 tokens (10,000 in / 2,345 out), 7 model requests, $0.0123``; the parts the source reported."""
-    text = f"{usage.total_tokens:,} tokens ({usage.input_tokens:,} in / {usage.output_tokens:,} out)"
+    text = msg(
+        "{total:,} tokens ({input:,} in / {output:,} out)",
+        total=usage.total_tokens,
+        input=usage.input_tokens,
+        output=usage.output_tokens,
+    )
     if usage.requests:
-        text += f", {usage.requests} model request(s)"
+        text += ", " + msg("{count} model request(s)", count=usage.requests)
     if usage.cost is not None:
-        text += f", ${usage.cost:.4f}"
+        text += f", ${msg.number(usage.cost, '.4f')}"
     return text
 
 
-def _label(result: ScenarioResult) -> str:
+def _label(result: ScenarioResult, msg: ReportMessages) -> str:
     """The scenario name, with ``(trial 2/5)`` for a run_trials() trial."""
     if result.trial is None or result.trials is None:
         return result.name
-    return f"{result.name} (trial {result.trial}/{result.trials})"
+    return msg("{name} (trial {trial}/{total})", name=result.name, trial=result.trial, total=result.trials)
 
 
 def summarize(records: list[ScenarioRecord]) -> SummaryStats:
@@ -287,58 +293,116 @@ def _criteria_count(result: ScenarioResult) -> str:
     return f"{len(result.passed_criteria)}/{len(result.verdicts)}"
 
 
-def _gate_summary(gate: GateDecision) -> list[str]:
-    lines = list(gate.reasons)
-    if gate.pytest_exit_code_before_gate:
-        lines.append(f"Pytest exit code before gate: {gate.pytest_exit_code_before_gate}")
-    return [
-        *lines,
-        f"Verification: {gate.verified}/{gate.total} cases (min_verification={gate.min_verification:g})",
-        f"Ordinary scenarios: {gate.ordinary_passed}/{gate.ordinary_verified} verified cases passed "
-        f"(fail_below={gate.fail_below:g}, warn_below={gate.warn_below:g})",
-    ]
+def _gate_reasons(gate: GateDecision, msg: ReportMessages, redact: Callable[[str], str] = str) -> list[str]:
+    from simulhausen.diff import _POLICY_REASONS
 
-
-def _case_lines(gate: GateDecision, redact: Callable[[str], str] = str) -> list[str]:
-    lines = []
+    critical = {}
     for case in gate.cases:
-        name = f"{redact(case.test_id or '(outside pytest)')} / {redact(case.name or '(no scenario recorded)')}"
-        priority = "critical" if case.critical else "ordinary"
-        lines.append(
-            f"{name} ({priority}): {case.status.upper()} ({redact(case.reason)}) "
-            f"[attempts: {case.passed} PASS, {case.failed} FAIL, {case.warned} WARN, {case.missing} missing; "
-            f"trial_pass_rate={case.trial_pass_rate:g}, min_judged_fraction={case.min_judged_fraction:g}]"
-        )
+        if case.critical and case.status != "pass":
+            reason = "product failure" if case.status == "fail" else "unverified"
+            source = f"Critical scenario {case.test_id} / {case.name}: {reason}"
+            critical[source] = msg(
+                "Critical scenario {test} / {name}: {reason}",
+                test=case.test_id,
+                name=case.name,
+                reason=msg.text(reason),
+            )
+    lines = []
+    for reason in gate.reasons:
+        filtered = redact(reason)
+        # Match sensitive literals against the original text before translating it.
+        if filtered == reason:
+            if reason in critical:
+                filtered = redact(critical[reason])
+            elif reason in _POLICY_REASONS or reason == "All gate thresholds met":
+                filtered = redact(msg.text(reason))
+        lines.append(filtered)
     return lines
 
 
-def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None = None) -> None:
+def _gate_summary(gate: GateDecision, msg: ReportMessages) -> list[str]:
+    lines = []
+    if gate.pytest_exit_code_before_gate:
+        lines.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
+    return [
+        *lines,
+        msg(
+            "Verification: {verified}/{total} cases (min_verification={minimum:g})",
+            verified=gate.verified,
+            total=gate.total,
+            minimum=gate.min_verification,
+        ),
+        msg(
+            "Ordinary scenarios: {passed}/{verified} verified cases passed (fail_below={fail:g}, warn_below={warn:g})",
+            passed=gate.ordinary_passed,
+            verified=gate.ordinary_verified,
+            fail=gate.fail_below,
+            warn=gate.warn_below,
+        ),
+    ]
+
+
+def _case_lines(gate: GateDecision, msg: ReportMessages, redact: Callable[[str], str] = str) -> list[str]:
+    from simulhausen.diff import _CASE_REASONS
+
+    lines = []
+    for case in gate.cases:
+        name = (
+            f"{redact(case.test_id or msg('(outside pytest)'))} / {redact(case.name or msg('(no scenario recorded)'))}"
+        )
+        priority = msg("critical") if case.critical else msg("ordinary")
+        status = msg.text(case.status.upper())
+        reason = redact(case.reason)
+        if reason == case.reason and reason in _CASE_REASONS:
+            reason = redact(msg.text(reason))
+        attempts = msg(
+            "[attempts: {passed} PASS, {failed} FAIL, {warned} WARN, {missing} missing; "
+            "trial_pass_rate={rate:g}, min_judged_fraction={minimum:g}]",
+            passed=case.passed,
+            failed=case.failed,
+            warned=case.warned,
+            missing=case.missing,
+            rate=case.trial_pass_rate,
+            minimum=case.min_judged_fraction,
+        )
+        lines.append(f"{name} ({priority}): {status} ({reason}) {attempts}")
+    return lines
+
+
+def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None = None, locale: str = "en") -> None:
     """Final rich table plus a summary line (called from pytest_terminal_summary)."""
     from rich.console import Console
     from rich.markup import escape
     from rich.table import Table
 
+    msg = ReportMessages(locale)
     console = Console()
     if gate is not None:
-        console.print(f"Suite gate: {gate.status.upper()}", style="bold")
-        for line in [*_gate_summary(gate), *_case_lines(gate)]:
+        console.print(msg("Suite gate: {status}", status=gate.status.upper()), style="bold")
+        for line in [*_gate_reasons(gate, msg), *_gate_summary(gate, msg), *_case_lines(gate, msg)]:
             console.print(line, markup=False, highlight=False)
         if not records:
             return
     stats = summarize(records)
     warn_title = f", WARN {stats.warned}" if stats.warned else ""
     table = Table(
-        title=f"Simulations: {stats.passed}/{stats.judged} passed ({stats.pass_rate:.0f}%){warn_title}",
+        title=msg(
+            "Simulations: {passed}/{judged} passed ({rate:.0f}%)",
+            passed=stats.passed,
+            judged=stats.judged,
+            rate=stats.pass_rate,
+        )
+        + warn_title,
         show_lines=True,
         title_style="bold",
     )
-    table.add_column("Scenario", overflow="fold")
-    table.add_column("Status", justify="center")
-    table.add_column("Turns", justify="right")
-    table.add_column("Time", justify="right")
-    table.add_column("Tools (in order)", overflow="fold")
-    table.add_column("Criteria and judge verdicts", overflow="fold")
-    table.add_column("Dialogue", overflow="fold", max_width=48)
+    table.add_column(msg("Scenario"), overflow="fold")
+    table.add_column(msg("Status"), justify="center")
+    table.add_column(msg("Turns"), justify="right")
+    table.add_column(msg("Time"), justify="right")
+    table.add_column(msg("Tools (in order)"), overflow="fold")
+    table.add_column(msg("Criteria and judge verdicts"), overflow="fold")
+    table.add_column(msg("Dialogue"), overflow="fold", max_width=48)
 
     for record in records:
         result = record.result
@@ -352,18 +416,18 @@ def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None =
         if result.judge_score is not None:
             score = result.judge_score
             mark = _CONSOLE_MARK["passed" if score.passed else "failed"]
-            details.append(
-                f"{mark} judge score {score.raw_score}/10 (threshold {score.threshold}) "
-                f"[dim]({escape(score.reasoning or '-')})[/dim]"
+            label = msg(
+                "judge score {score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold
             )
+            details.append(f"{mark} {label} [dim]({escape(score.reasoning or '-')})[/dim]")
         if result.reasoning:
             details.append(f"[dim]{escape(result.reasoning)}[/dim]")
         tools = "\n".join(f"{i}. {escape(name)}" for i, name in enumerate(result.tool_calls, 1)) or "-"
         table.add_row(
-            escape(_label(result)),
+            escape(_label(result, msg)),
             _CONSOLE_STATUS[result.status],
             str(result.turns),
-            f"{result.total_time:.1f}s",
+            msg("{seconds:.1f}s", seconds=result.total_time),
             tools,
             "\n".join(details) or "-",
             escape(_chat_history(result.messages)) or "-",
@@ -371,36 +435,59 @@ def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None =
 
     console.print()
     console.print(table)
-    console.print(
-        f"[bold]Summary:[/bold] pass rate {stats.pass_rate:.0f}% "
-        f"([green]{stats.passed} passed[/green] / [red]{stats.failed} failed[/red] of {stats.judged} judged); "
-        f"[yellow]{stats.warned} not verified (WARN)[/yellow] of {stats.total} total; "
-        f"criteria {stats.criteria_passed}/{stats.criteria_total} passed "
-        f"({stats.criteria_inconclusive} inconclusive); "
-        f"turns {stats.turns_total}; tool calls {stats.tool_calls_total} "
-        f"({len(stats.unique_tools)} unique); script/runtime errors {stats.script_errors}; "
-        f"time {stats.total_time:.1f}s (agent {stats.agent_time:.1f}s, judge {stats.judge_time:.1f}s, "
-        f"simulator {stats.simulator_time:.1f}s)" + (f"; agent usage {_usage_text(stats.usage)}" if stats.usage else "")
+    summary = msg(
+        "[bold]Summary:[/bold] pass rate {rate:.0f}% "
+        "([green]{passed} passed[/green] / [red]{failed} failed[/red] of {judged} judged); "
+        "[yellow]{warned} not verified (WARN)[/yellow] of {total} total; "
+        "criteria {criteria_passed}/{criteria_total} passed ({inconclusive} inconclusive); "
+        "turns {turns}; tool calls {calls} ({tools} unique); script/runtime errors {errors}; "
+        "time {time:.1f}s (agent {agent:.1f}s, judge {judge:.1f}s, simulator {simulator:.1f}s)",
+        rate=stats.pass_rate,
+        passed=stats.passed,
+        failed=stats.failed,
+        judged=stats.judged,
+        warned=stats.warned,
+        total=stats.total,
+        criteria_passed=stats.criteria_passed,
+        criteria_total=stats.criteria_total,
+        inconclusive=stats.criteria_inconclusive,
+        turns=stats.turns_total,
+        calls=stats.tool_calls_total,
+        tools=len(stats.unique_tools),
+        errors=stats.script_errors,
+        time=stats.total_time,
+        agent=stats.agent_time,
+        judge=stats.judge_time,
+        simulator=stats.simulator_time,
     )
+    if stats.usage:
+        summary += "; " + msg("agent usage {usage}", usage=_usage_text(stats.usage, msg))
+    console.print(summary)
     if stats.reliability:
-        reliability = Table(title=f"Reliability over trials ({stats.flaky} flaky)", title_style="bold")
+        reliability = Table(title=msg("Reliability over trials ({flaky} flaky)", flaky=stats.flaky), title_style="bold")
         for column in ("Scenario", "Trials", "PASS", "FAIL", "WARN", "Pass rate", "pass^k"):
-            reliability.add_column(column, justify="left" if column == "Scenario" else "right", overflow="fold")
+            reliability.add_column(
+                msg.text(column), justify="left" if column == "Scenario" else "right", overflow="fold"
+            )
         for trials in stats.reliability:
             reliability.add_row(
-                escape(trials.name) + (" [yellow](flaky)[/yellow]" if trials.flaky else ""),
+                escape(trials.name) + (f" [yellow]({msg('flaky')})[/yellow]" if trials.flaky else ""),
                 str(trials.trials),
                 str(trials.passed),
                 str(trials.failed),
                 str(trials.warned),
                 f"{trials.pass_rate:.0%}" if trials.judged else "-",
-                f"{trials.pass_hat():.2f}" if trials.judged else "-",
+                msg.number(trials.pass_hat(), ".2f") if trials.judged else "-",
             )
         console.print(reliability)
 
 
 def _md_escape(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _table_row(*cells: str) -> str:
+    return "| " + " | ".join(cells) + " |"
 
 
 def _html_escape(text: str) -> str:
@@ -413,11 +500,13 @@ def _html_escape(text: str) -> str:
 FAILURE_REASON_LIMIT = 600
 
 
-def _failure_block(reason: str, harness_error: bool = False) -> list[str]:
+def _failure_block(reason: str, msg: ReportMessages, *, harness_error: bool) -> list[str]:
     """The error as <pre><code>: line breaks survive and the markdown stays intact."""
-    text = reason if len(reason) <= FAILURE_REASON_LIMIT else reason[:FAILURE_REASON_LIMIT] + "\n… (truncated)"
-    label = "**Harness failure (WARN, not an agent failure):**" if harness_error else "**Script/runtime error:**"
-    return [label, "", f"<pre><code>{_html_escape(text)}</code></pre>", ""]
+    text = (
+        reason if len(reason) <= FAILURE_REASON_LIMIT else reason[:FAILURE_REASON_LIMIT] + "\n" + msg("… (truncated)")
+    )
+    label = msg("Harness failure (WARN, not an agent failure)") if harness_error else msg("Script/runtime error")
+    return [f"**{label}:**", "", f"<pre><code>{_html_escape(text)}</code></pre>", ""]
 
 
 def _ci_job_url() -> str:
@@ -438,7 +527,9 @@ def _comment_id(value: str) -> str:
     return f"<code>{_html_escape(text)}</code>"
 
 
-def _comment_attempt(attempt_id: str | None, artifact_dir: str | None, *, opaque_only: bool = False) -> str:
+def _comment_attempt(
+    attempt_id: str | None, artifact_dir: str | None, msg: ReportMessages, *, opaque_only: bool = False
+) -> str:
     if not attempt_id:
         return ""
     if opaque_only:
@@ -446,7 +537,7 @@ def _comment_attempt(attempt_id: str | None, artifact_dir: str | None, *, opaque
             attempt_id = str(UUID(attempt_id))
         except ValueError:
             return ""
-    identifier = _comment_id(attempt_id)
+    label = msg("attempt {identifier}", identifier=_comment_id(attempt_id))
     if artifact_dir and (job := os.environ.get("CI_JOB_URL")) and (project := os.environ.get("CI_PROJECT_DIR")):
         directory = Path(artifact_dir)
         try:
@@ -455,8 +546,8 @@ def _comment_attempt(attempt_id: str | None, artifact_dir: str | None, *, opaque
             pass
         else:
             url = f"{job.rstrip('/')}/artifacts/browse/{quote(relative.as_posix())}/"
-            return f" ([attempt {identifier}](<{url}>))"
-    return f" (attempt {identifier})"
+            return f" ([{label}](<{url}>))"
+    return f" ({label})"
 
 
 def to_comment(
@@ -465,9 +556,12 @@ def to_comment(
     gate: GateDecision | None = None,
     comparison: ReportDiff | None = None,
     export_policy: EvidenceExportPolicy | None = None,
+    locale: str = "en",
 ) -> str:
     """Compact CI comment containing counts and identifiers only. Link to the job for full evidence."""
-    return _render_comment(records, gate=gate, comparison=comparison, anonymous=export_policy is not None)
+    return _render_comment(
+        records, gate=gate, comparison=comparison, anonymous=export_policy is not None, locale=locale
+    )
 
 
 def _render_comment(
@@ -476,10 +570,12 @@ def _render_comment(
     gate: GateDecision | None,
     comparison: ReportDiff | None,
     anonymous: bool,
+    locale: str,
     artifact_dirs: frozenset[str] = frozenset(),
 ) -> str:
     from simulhausen.diff import _CASE_REASONS, _POLICY_REASONS
 
+    msg = ReportMessages(locale)
     counts = dict.fromkeys(ScenarioStatus, 0)
     # Link a case to one observed nonpassing attempt, even if a later trial passed.
     attempts: dict[tuple[str | None, str | None], ScenarioResult] = {}
@@ -495,17 +591,25 @@ def _render_comment(
     lines = [REPORT_MARKER]
     if gate is not None:
         lines += [
-            f"## Suite gate: {gate.status.upper()}",
+            "## " + msg("Suite gate: {status}", status=gate.status.upper()),
             "",
-            f"Verified {gate.verified}/{gate.total} cases (minimum {gate.min_verification:g}). "
-            f"Ordinary scenarios passed {gate.ordinary_passed}/{gate.ordinary_verified} "
-            f"(FAIL below {gate.fail_below:g}, WARN below {gate.warn_below:g}).",
+            msg(
+                "Verified {verified}/{total} cases (minimum {minimum:g}). "
+                "Ordinary scenarios passed {passed}/{ordinary} (FAIL below {fail:g}, WARN below {warn:g}).",
+                verified=gate.verified,
+                total=gate.total,
+                minimum=gate.min_verification,
+                passed=gate.ordinary_passed,
+                ordinary=gate.ordinary_verified,
+                fail=gate.fail_below,
+                warn=gate.warn_below,
+            ),
         ]
         if gate.pytest_exit_code_before_gate:
-            lines.append(f"Pytest exit code before gate: {gate.pytest_exit_code_before_gate}")
+            lines.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
         # Critical rules are represented by their case decisions below. Suite-level reasons are static labels.
         lines.extend(
-            reason
+            msg.text(reason) if reason in _POLICY_REASONS or reason == "All gate thresholds met" else reason
             for reason in gate.reasons
             if not reason.startswith("Critical scenario ") and (not anonymous or reason in _POLICY_REASONS)
         )
@@ -517,12 +621,16 @@ def _render_comment(
             if case.status != "pass"
         }
     else:
-        lines.append("## Simulation results")
+        lines.append("## " + msg("Simulation results"))
         affected = {key: attempt.status.value.upper() for key, attempt in attempts.items()}
     lines += [
         "",
-        f"Attempts: {counts[ScenarioStatus.PASS]} PASS, {counts[ScenarioStatus.FAIL]} FAIL, "
-        f"{counts[ScenarioStatus.WARN]} WARN.",
+        msg(
+            "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
+            passed=counts[ScenarioStatus.PASS],
+            failed=counts[ScenarioStatus.FAIL],
+            warned=counts[ScenarioStatus.WARN],
+        ),
         "",
     ]
     for index, ((test_id, name), reason) in enumerate(list(affected.items())[:5], 1):
@@ -530,14 +638,17 @@ def _render_comment(
         public_id = test_id.partition("[")[0] if test_id else None
         case_id = " / ".join(_comment_id(value) for value in (public_id, name) if value is not None)
         if anonymous:
-            case_id = f"Case {index}"
+            case_id = msg("Case {index}", index=index)
             if gate is not None and reason not in _CASE_REASONS | {"Critical case unverified"}:
-                reason = "Case requires review"
+                reason = msg("Case requires review")
+        if reason in _CASE_REASONS or reason == "Critical case unverified":
+            reason = msg.text(reason)
         attempt = attempts.get((test_id, name))
         attempt_ref = (
             _comment_attempt(
                 attempt.attempt_id,
                 attempt.artifact_dir if not anonymous or attempt.artifact_dir in artifact_dirs else None,
+                msg,
                 opaque_only=anonymous,
             )
             if attempt
@@ -545,11 +656,11 @@ def _render_comment(
         )
         lines.append(f"- {reason}: {case_id}{attempt_ref}")
     if len(affected) > 5:
-        lines.append(f"- {len(affected) - 5} additional cases in the full report")
+        lines.append("- " + msg("{count} additional cases in the full report", count=len(affected) - 5))
     if comparison is not None:
-        lines += ["", *comparison._comment_lines(anonymous=anonymous, artifact_dirs=artifact_dirs)]
+        lines += ["", *comparison._comment_lines(msg, anonymous=anonymous, artifact_dirs=artifact_dirs)]
     if url := _ci_job_url():
-        lines += ["", f"CI job: {url}"]
+        lines += ["", msg("CI job: {url}", url=url)]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -558,6 +669,7 @@ def to_markdown(
     *,
     gate: GateDecision | None = None,
     export_policy: EvidenceExportPolicy | None = None,
+    locale: str = "en",
 ) -> str:
     """Markdown for a pull/merge request comment (GitHub and GitLab flavours).
 
@@ -567,10 +679,13 @@ def to_markdown(
     redactor = export_policy._redactor() if export_policy else None
     if redactor is not None:
         redactor.observe(_report_payload(records, evidence=True, gate=gate))
-    return _render_markdown(records, gate=gate, redactor=redactor)
+    return _render_markdown(records, gate=gate, redactor=redactor, locale=locale)
 
 
-def _render_markdown(records: list[ScenarioRecord], *, gate: GateDecision | None, redactor: _Redactor | None) -> str:
+def _render_markdown(
+    records: list[ScenarioRecord], *, gate: GateDecision | None, redactor: _Redactor | None, locale: str
+) -> str:
+    msg = ReportMessages(locale)
     redact = redactor.text if redactor is not None else str
     reasoning = redactor.reasoning if redactor is not None else str
     dialogue = redactor.dialogue if redactor is not None else str
@@ -579,99 +694,94 @@ def _render_markdown(records: list[ScenarioRecord], *, gate: GateDecision | None
     lines = [
         REPORT_MARKER,
         (
-            f"## 🤖 Simulations: {status_emoji(stats)} {stats.pass_rate:.0f}% {progress_bar(stats)}"
+            f"## 🤖 {msg('Simulations')}: {status_emoji(stats)} {stats.pass_rate:.0f}% {progress_bar(stats)}"
             f" · PASS {stats.passed} / FAIL {stats.failed}{warn_part}"
         ),
         "",
     ]
     if gate is not None:
         lines[1:1] = [
-            f"## Suite gate: {gate.status.upper()}",
+            "## " + msg("Suite gate: {status}", status=gate.status.upper()),
             "",
-            *(f"- {_md_escape(_html_escape(redact(line)))}" for line in gate.reasons),
-            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_summary(gate)[len(gate.reasons) :]),
+            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_reasons(gate, msg, redact)),
+            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_summary(gate, msg)),
             "",
-            "<details><summary>Case decisions</summary>",
+            f"<details><summary>{msg('Case decisions')}</summary>",
             "",
-            *(f"- {_md_escape(_html_escape(line))}" for line in _case_lines(gate, redact)),
+            *(f"- {_md_escape(_html_escape(line))}" for line in _case_lines(gate, msg, redact)),
             "",
             "</details>",
             "",
         ]
     if job_url := _ci_job_url():
-        lines += [f"CI job: {job_url}", ""]
+        lines += [msg("CI job: {url}", url=job_url), ""]
 
     lines += [
         "<details>",
-        f"<summary>📋 <b>Scenario overview</b> ({stats.total})</summary>",
+        f"<summary>📋 <b>{msg('Scenario overview')}</b> ({stats.total})</summary>",
         "",
-        "| Scenario | Status | Criteria | Turns | Time | Tools (in order) |",
+        _table_row(msg("Scenario"), msg("Status"), msg("Criteria"), msg("Turns"), msg("Time"), msg("Tools (in order)")),
         "|---|:-:|:-:|--:|--:|---|",
     ]
     for record in records:
         result = record.result
         tools = " → ".join(f"`{redact(name)}`" for name in result.tool_calls) or "-"
         lines.append(
-            f"| {_md_escape(redact(_label(result)))} | {_MD_STATUS[result.status]} | {_criteria_count(result)} "
-            f"| {result.turns} | {result.total_time:.1f}s | {tools} |"
+            f"| {_md_escape(redact(_label(result, msg)))} | {_MD_STATUS[result.status]} | {_criteria_count(result)} "
+            f"| {result.turns} | {msg('{seconds:.1f}s', seconds=result.total_time)} | {tools} |"
         )
     lines += ["", "</details>", ""]
 
     # Per-scenario sections go under one more <details>: with 40+ scenarios the
     # comment unfolded into a wall of headings that buried the overview and summary.
-    lines += ["<details>", f"<summary>🔍 <b>Detailed results</b> ({stats.total})</summary>", ""]
+    lines += ["<details>", f"<summary>🔍 <b>{msg('Detailed results')}</b> ({stats.total})</summary>", ""]
     for record in records:
         result = record.result
+        turns = msg("{count} turn(s)", count=result.turns)
         lines += [
             "<details>",
             (
                 f"<summary>{_MD_STATUS[result.status]} ({_criteria_count(result)}) · "
-                f"<b>{_html_escape(redact(_label(result)))}</b> · {result.turns} turn(s)</summary>"
+                f"<b>{_html_escape(redact(_label(result, msg)))}</b> · {turns}</summary>"
             ),
             "",
         ]
         if result.failure_reason:
-            lines += _failure_block(redact(result.failure_reason), harness_error=result.harness_error)
+            lines += _failure_block(redact(result.failure_reason), msg, harness_error=result.harness_error)
         if result.reasoning:
-            lines += [f"**Judge summary:** _{_md_escape(reasoning(result.reasoning))}_", ""]
+            lines += [f"**{msg('Judge summary')}:** _{_md_escape(reasoning(result.reasoning))}_", ""]
         if result.judge_score is not None:
             score = result.judge_score
             score_reason = f" (_{reasoning(score.reasoning)}_)" if score.reasoning else ""
-            lines += [
-                (
-                    f"**Judge score:** {_MD_MARK['passed' if score.passed else 'failed']} "
-                    f"{score.raw_score}/10 (threshold {score.threshold}){score_reason}"
-                ),
-                "",
-            ]
+            score_display = msg("{score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold)
+            mark = _MD_MARK["passed" if score.passed else "failed"]
+            lines += [f"**{msg('Judge score')}:** {mark} {score_display}{score_reason}", ""]
         if result.verdicts:
-            lines.append("**Criteria:**")
+            lines.append(f"**{msg('Criteria')}:**")
             lines += [
                 f"- {_MD_MARK[v.status]} {redact(v.criterion)}: _{reasoning(v.reasoning)}_" for v in result.verdicts
             ]
         if result.tool_calls:
-            lines += ["", "**Tools:** " + " → ".join(f"`{redact(name)}`" for name in result.tool_calls)]
+            lines += ["", f"**{msg('Tools')}:** " + " → ".join(f"`{redact(name)}`" for name in result.tool_calls)]
         if result.usage:
-            lines += ["", f"**Agent usage:** {_usage_text(result.usage)}"]
+            lines += ["", f"**{msg('Agent usage')}:** {_usage_text(result.usage, msg)}"]
         if history := _chat_history(result.messages, redact=redact, dialogue=dialogue):
-            lines += ["", "**Dialogue:**", "", "```text", history, "```"]
+            lines += ["", f"**{msg('Dialogue')}:**", "", "```text", history, "```"]
         lines += ["", "</details>", ""]
     lines += ["</details>", ""]
 
     if stats.reliability:
+        counts = msg("{scenarios} scenario(s), {flaky} flaky", scenarios=len(stats.reliability), flaky=stats.flaky)
         lines += [
             "<details>",
-            (
-                f"<summary>🎲 <b>Reliability over trials</b> ({len(stats.reliability)} scenario(s), "
-                f"{stats.flaky} flaky)</summary>"
-            ),
+            f"<summary>🎲 <b>{msg('Reliability over trials')}</b> ({counts})</summary>",
             "",
-            "| Scenario | Trials | PASS | FAIL | WARN | Pass rate | pass^k |",
+            _table_row(msg("Scenario"), msg("Trials"), "PASS", "FAIL", "WARN", msg("Pass rate"), "pass^k"),
             "|---|--:|--:|--:|--:|--:|--:|",
         ]
         for trials in stats.reliability:
             rate = f"{trials.pass_rate:.0%}" if trials.judged else "-"
-            pass_hat = f"{trials.pass_hat():.2f}" if trials.judged else "-"
+            pass_hat = msg.number(trials.pass_hat(), ".2f") if trials.judged else "-"
             name = _md_escape(redact(trials.name))
             lines.append(
                 f"| {name}{' 🎲' if trials.flaky else ''} | {trials.trials} | {trials.passed} "
@@ -679,41 +789,75 @@ def _render_markdown(records: list[ScenarioRecord], *, gate: GateDecision | None
             )
         lines += [
             "",
-            "pass^k is the chance that k trials in a row all pass (k = judged trials); 🎲 marks a flaky scenario.",
+            msg("pass^k is the chance that k trials in a row all pass (k = judged trials); 🎲 marks a flaky scenario."),
             "",
             "</details>",
             "",
         ]
 
     lines += [
-        "### 📊 Summary",
+        "### 📊 " + msg("Summary"),
         "",
-        "| Metric | Value |",
+        _table_row(msg("Metric"), msg("Value")),
         "|---|---|",
-        (
-            f"| Pass rate | **{stats.pass_rate:.0f}%** "
-            f"(PASS {stats.passed} / FAIL {stats.failed} of {stats.judged} judged) |"
+        _table_row(
+            msg("Pass rate"),
+            msg(
+                "**{rate:.0f}%** (PASS {passed} / FAIL {failed} of {judged} judged)",
+                rate=stats.pass_rate,
+                passed=stats.passed,
+                failed=stats.failed,
+                judged=stats.judged,
+            ),
         ),
-        (
-            f"| ⚠️ WARN (not verified) | {stats.warned} of {stats.total}: harness failure or inconclusive "
-            "criteria; not counted in the pass rate |"
+        _table_row(
+            msg("⚠️ WARN (not verified)"),
+            msg(
+                "{warned} of {total}: harness failure or inconclusive criteria; not counted in the pass rate",
+                warned=stats.warned,
+                total=stats.total,
+            ),
         ),
-        (
-            f"| Judge criteria | {stats.criteria_passed}/{stats.criteria_total} passed, "
-            f"{stats.criteria_inconclusive} inconclusive |"
+        _table_row(
+            msg("Judge criteria"),
+            msg(
+                "{passed}/{total} passed, {inconclusive} inconclusive",
+                passed=stats.criteria_passed,
+                total=stats.criteria_total,
+                inconclusive=stats.criteria_inconclusive,
+            ),
         ),
-        f"| Dialogue turns | {stats.turns_total} |",
-        f"| Tool calls | {stats.tool_calls_total} ({', '.join(f'`{redact(t)}`' for t in stats.unique_tools) or '-'}) |",
-        f"| Script/runtime errors | {stats.script_errors} |",
-        (
-            f"| Time | {stats.total_time:.1f}s total: {stats.agent_time:.1f}s in the agent, "
-            f"{stats.judge_time:.1f}s in the judge, {stats.simulator_time:.1f}s in the user simulator |"
+        _table_row(msg("Dialogue turns"), str(stats.turns_total)),
+        _table_row(
+            msg("Tool calls"),
+            f"{stats.tool_calls_total} ({', '.join(f'`{redact(t)}`' for t in stats.unique_tools) or '-'})",
+        ),
+        _table_row(msg("Script/runtime errors"), str(stats.script_errors)),
+        _table_row(
+            msg("Time"),
+            msg(
+                "{total:.1f}s total: {agent:.1f}s in the agent, {judge:.1f}s in the judge, "
+                "{simulator:.1f}s in the user simulator",
+                total=stats.total_time,
+                agent=stats.agent_time,
+                judge=stats.judge_time,
+                simulator=stats.simulator_time,
+            ),
         ),
     ]
     if stats.usage:
-        lines.append(f"| Agent usage | {_usage_text(stats.usage)} |")
+        lines.append(_table_row(msg("Agent usage"), _usage_text(stats.usage, msg)))
     if stats.reliability:
-        lines.append(f"| Reliability | {len(stats.reliability)} scenario(s) played in trials, {stats.flaky} flaky |")
+        lines.append(
+            _table_row(
+                msg("Reliability"),
+                msg(
+                    "{scenarios} scenario(s) played in trials, {flaky} flaky",
+                    scenarios=len(stats.reliability),
+                    flaky=stats.flaky,
+                ),
+            )
+        )
     lines.append("")
     return "\n".join(lines)
 

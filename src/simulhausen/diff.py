@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Literal
 
+from simulhausen._report_locale import ReportMessages
 from simulhausen.reporting import _ci_job_url, _comment_attempt, _comment_id
 from simulhausen.types import Usage
 
@@ -42,25 +43,20 @@ type _BasisStatus = Literal["same", "changed", "unknown"]
 type _CaseKey = tuple[str | None, str | None]
 
 _KINDS: tuple[DeltaKind, ...] = ("regressed", "improved", "unchanged", "new", "removed", "unverified", "verified")
-_OUTCOMES = (
-    "Newly failing",
-    "Fixed",
-    "Pass rate fell",
-    "Pass rate rose",
-    "Gate decision changed",
-    "New",
-    "Removed",
-    "Unverified",
-    "Verified",
-    "Basis changed",
-    "Unchanged",
-)
 _SUMMARY_LABELS = {
-    "Pass rate fell": "with a lower pass rate",
-    "Pass rate rose": "with a higher pass rate",
-    "Gate decision changed": "with a gate change",
-    "Basis changed": "with a changed basis",
+    "Newly failing": "{count} newly failing",
+    "Fixed": "{count} fixed",
+    "Pass rate fell": "{count} with a lower pass rate",
+    "Pass rate rose": "{count} with a higher pass rate",
+    "Gate decision changed": "{count} with a gate change",
+    "New": "{count} new",
+    "Removed": "{count} removed",
+    "Unverified": "{count} unverified",
+    "Verified": "{count} verified",
+    "Basis changed": "{count} with a changed basis",
+    "Unchanged": "{count} unchanged",
 }
+_OUTCOMES = tuple(_SUMMARY_LABELS)
 _BASIS_FIELDS = {
     "scenario": ("scenario",),
     "criteria": ("criteria", "criteria_providers", "criteria_versions"),
@@ -117,10 +113,17 @@ class ScenarioSide:
     @property
     def label(self) -> str:
         """``PASS``, ``FAIL`` or ``WARN`` for one run; ``3/5 passed`` for trials."""
+        return self._label(ReportMessages("en"))
+
+    def _label(self, msg: ReportMessages) -> str:
         runs = self.judged + self.warned
         if runs == 1:
             return "PASS" if self.passed else "FAIL" if self.failed else "WARN"
-        text = f"{self.passed}/{self.judged} passed" if self.judged else "not verified"
+        text = (
+            msg("{passed}/{judged} passed", passed=self.passed, judged=self.judged)
+            if self.judged
+            else msg("not verified")
+        )
         return f"{text} (+{self.warned} WARN)" if self.warned and self.judged else text
 
     def add(self, scenario: Mapping[str, Any]) -> None:
@@ -167,11 +170,14 @@ class ScenarioDelta:
     @property
     def change(self) -> str:
         """``PASS → FAIL``, ``4/5 passed → 2/5 passed``, ``new: FAIL``."""
+        return self._change(ReportMessages("en"))
+
+    def _change(self, msg: ReportMessages) -> str:
         if self.base is None:
-            return f"new: {self.head.label}" if self.head else "new"
+            return msg("new: {result}", result=self.head._label(msg)) if self.head else msg("new")
         if self.head is None:
-            return f"removed (was {self.base.label})"
-        return f"{self.base.label} → {self.head.label}"
+            return msg("removed (was {result})", result=self.base._label(msg))
+        return f"{self.base._label(msg)} → {self.head._label(msg)}"
 
     @property
     def outcome(self) -> str:
@@ -193,22 +199,35 @@ class ScenarioDelta:
 
     @property
     def basis_note(self) -> str:
+        return self._basis_note(ReportMessages("en"))
+
+    def _basis_note(self, msg: ReportMessages) -> str:
         parts = []
         for status in ("changed", "unknown"):
-            fields = ", ".join(key for key, value in self.basis.items() if value == status)
+            fields = ", ".join(
+                msg.text(key) if key in _BASIS_FIELDS else key for key, value in self.basis.items() if value == status
+            )
             if fields:
-                parts.append(f"{'Changed' if status == 'changed' else 'Unknown provenance'}: {fields}")
+                label = msg("Changed") if status == "changed" else msg("Unknown provenance")
+                parts.append(f"{label}: {fields}")
         return ". ".join(parts)
 
     def _display_name(self) -> str:
         return f"{self.name} ({self.source_id})" if self.source_id else self.name
 
-    def _result_label(self) -> str:
+    def _result_label(self, msg: ReportMessages) -> str:
         if self.head_gate is None:
-            return self.change
-        before = f"{self.base_gate.upper()} → " if self.base_gate else ""
-        reason = f", {self.gate_reason}" if self.gate_reason else ""
-        return f"{self.change} (gate {before}{self.head_gate.upper()}{reason})"
+            return self._change(msg)
+        before = f"{msg.text(self.base_gate.upper())} → " if self.base_gate else ""
+        reason = self.gate_reason
+        if reason in _CASE_REASONS:
+            reason = msg.text(reason)
+        return msg(
+            "{change} (gate {status}{reason})",
+            change=self._change(msg),
+            status=before + msg.text(self.head_gate.upper()),
+            reason=f", {reason}" if reason else "",
+        )
 
 
 @dataclass
@@ -347,10 +366,6 @@ def _percent(rate: float | None) -> str:
     return "-" if rate is None else f"{rate:.0%}"
 
 
-def _signed(value: float, unit: str = "", digits: int = 0) -> str:
-    return f"{value:+,.{digits}f}{unit}"
-
-
 @dataclass
 class ReportDiff:
     """Two reports side by side: per-scenario deltas and the totals of both runs."""
@@ -383,38 +398,52 @@ class ReportDiff:
     def has_regressions(self) -> bool:
         return bool(self.regressions)
 
-    def summary(self) -> str:
+    def summary(self, *, locale: str = "en") -> str:
         """One line with the observed outcomes and the pass rate of both runs."""
+        return self._summary(ReportMessages(locale))
+
+    def _summary(self, msg: ReportMessages) -> str:
         by_outcome = Counter(delta.outcome for delta in self.deltas)
         counts = ", ".join(
-            f"{by_outcome[outcome]} {_SUMMARY_LABELS.get(outcome, outcome.lower())}"
-            for outcome in _OUTCOMES
-            if outcome in by_outcome
+            msg(_SUMMARY_LABELS[outcome], count=by_outcome[outcome]) for outcome in _OUTCOMES if outcome in by_outcome
         )
-        return (
-            f"pass rate {_percent(self.base_pass_rate)} -> {_percent(self.head_pass_rate)}; {counts or 'no scenarios'}"
+        return msg(
+            "pass rate {base} -> {head}; {counts}",
+            base=_percent(self.base_pass_rate),
+            head=_percent(self.head_pass_rate),
+            counts=counts or msg("no scenarios"),
         )
 
-    def _gate_lines(self) -> list[str]:
+    def _gate_lines(self, msg: ReportMessages) -> list[str]:
         if self.head_gate is None:
             return []
-        prior = f"{self.base_gate.upper()} → " if self.base_gate else ""
-        return [f"Suite gate: {prior}{self.head_gate.upper()}", *self.head_gate_reasons]
+        prior = f"{msg.text(self.base_gate.upper())} → " if self.base_gate else ""
+        return [
+            msg("Suite gate: {status}", status=prior + msg.text(self.head_gate.upper())),
+            *(
+                msg.text(reason)
+                if reason in _POLICY_REASONS or reason in {"Critical case failed", "Critical case unverified"}
+                else reason
+                for reason in self.head_gate_reasons
+            ),
+        ]
 
-    def _basis_summary(self) -> str | None:
+    def _basis_summary(self, msg: ReportMessages) -> str | None:
         incomplete = sum("unknown" in delta.basis.values() for delta in self.deltas)
-        return f"Unknown provenance for {incomplete} matched case(s)." if incomplete else None
+        return msg("Unknown provenance for {count} matched case(s).", count=incomplete) if incomplete else None
 
-    def _comment_lines(self, *, anonymous: bool = False, artifact_dirs: frozenset[str] = frozenset()) -> list[str]:
-        lines = ["### Compared with baseline", "", self.summary()]
-        if summary := self._basis_summary():
+    def _comment_lines(
+        self, msg: ReportMessages, *, anonymous: bool = False, artifact_dirs: frozenset[str] = frozenset()
+    ) -> list[str]:
+        lines = ["### " + msg("Compared with baseline"), "", self._summary(msg)]
+        if summary := self._basis_summary(msg):
             lines.append(summary)
         deltas = [delta for outcome in _OUTCOMES[:-1] for delta in self.deltas if delta.outcome == outcome]
         if deltas:
             lines.append("")
         for index, delta in enumerate(deltas[:5], 1):
             if anonymous:
-                identifier = f"Case {index}"
+                identifier = msg("Case {index}", index=index)
             elif delta.scenario_id:
                 identifier = " / ".join(_comment_id(value) for value in (delta.scenario_id, delta.source_id) if value)
             else:
@@ -423,21 +452,24 @@ class ReportDiff:
             attempt = _comment_attempt(
                 delta.attempt_id,
                 delta.artifact_dir if not anonymous or delta.artifact_dir in artifact_dirs else None,
+                msg,
                 opaque_only=anonymous,
             )
-            note = f". {delta.basis_note}." if delta.basis_note else ""
-            lines.append(f"- {delta.outcome}: {identifier} · {delta._result_label()}{attempt}{note}")
+            basis = delta._basis_note(msg)
+            note = f". {basis}." if basis else ""
+            lines.append(f"- {msg.text(delta.outcome)}: {identifier} · {delta._result_label(msg)}{attempt}{note}")
         if len(deltas) > 5:
-            lines.append(f"- {len(deltas) - 5} additional cases in the full comparison")
+            lines.append("- " + msg("{count} additional cases in the full comparison", count=len(deltas) - 5))
         return lines
 
-    def to_comment(self) -> str:
+    def to_comment(self, *, locale: str = "en") -> str:
         """Bounded comparison note with case identifiers, outcomes and a CI job link."""
-        gate_lines = self._gate_lines()
+        msg = ReportMessages(locale)
+        gate_lines = self._gate_lines(msg)
         lines = [DIFF_MARKER, *gate_lines, ""]
-        lines.extend(self._comment_lines())
+        lines.extend(self._comment_lines(msg))
         if url := _ci_job_url():
-            lines += ["", f"CI job: {url}"]
+            lines += ["", msg("CI job: {url}", url=url)]
         return "\n".join(lines) + "\n"
 
     def to_dict(self) -> dict[str, Any]:
@@ -494,44 +526,70 @@ class ReportDiff:
             ],
         }
 
-    def to_markdown(self) -> str:
+    def to_text(self, *, locale: str = "en") -> str:
+        """Summary and changed cases for the report diff terminal command."""
+        msg = ReportMessages(locale)
+        lines = [self._summary(msg)]
+        for delta in self.deltas:
+            if delta.outcome != "Unchanged":
+                basis = delta._basis_note(msg)
+                note = f". {basis}." if basis else ""
+                lines.append(f"  {msg.text(delta.outcome)}: {delta._display_name()}: {delta._result_label(msg)}{note}")
+        return "\n".join(lines)
+
+    def to_markdown(self, *, locale: str = "en") -> str:
         """Detailed comparison artifact, including criteria and failure reasons."""
-        lines = [DIFF_MARKER, "## Simulations vs baseline", "", self.summary(), *self._gate_lines(), ""]
-        if summary := self._basis_summary():
+        msg = ReportMessages(locale)
+        lines = [
+            DIFF_MARKER,
+            "## " + msg("Simulations vs baseline"),
+            "",
+            self._summary(msg),
+            *self._gate_lines(msg),
+            "",
+        ]
+        if summary := self._basis_summary(msg):
             lines += [summary, ""]
         for outcome in _OUTCOMES[:-1]:
             deltas = [delta for delta in self.deltas if delta.outcome == outcome]
             if not deltas:
                 continue
-            lines += [f"### {outcome} ({len(deltas)})", ""]
+            lines += [f"### {msg.text(outcome)} ({len(deltas)})", ""]
             for delta in deltas:
-                lines.append(f"- **{_md(delta._display_name())}**: {delta._result_label()}")
-                if delta.basis_note:
-                    lines.append(f"  - {delta.basis_note}.")
+                lines.append(f"- **{_md(delta._display_name())}**: {delta._result_label(msg)}")
+                if basis := delta._basis_note(msg):
+                    lines.append(f"  - {basis}.")
                 head = delta.head
                 if head is not None and delta.kind in ("regressed", "new", "unverified"):
-                    lines += [f"  - failed criterion: {_md(criterion)}" for criterion in head.failed_criteria]
+                    lines += [
+                        "  - " + msg("failed criterion: {criterion}", criterion=_md(criterion))
+                        for criterion in head.failed_criteria
+                    ]
                     if head.failure_reason:
                         lines.append(f"  - {_md(head.failure_reason[:300])}")
             lines.append("")
         quiet = sum(delta.outcome == "Unchanged" for delta in self.deltas)
         lines += [
-            "| | Baseline | This run | Change |",
+            f"| | {msg('Baseline')} | {msg('This run')} | {msg('Change')} |",
             "|---|--:|--:|--:|",
             (
-                f"| Pass rate | {_percent(self.base_pass_rate)} | {_percent(self.head_pass_rate)} | "
-                f"{_rate_change(self.base_pass_rate, self.head_pass_rate)} |"
+                f"| {msg('Pass rate')} | {_percent(self.base_pass_rate)} | {_percent(self.head_pass_rate)} | "
+                f"{_rate_change(self.base_pass_rate, self.head_pass_rate, msg)} |"
             ),
             (
-                f"| Time | {self.base_time:.1f}s | {self.head_time:.1f}s | "
-                f"{_signed(self.head_time - self.base_time, 's', 1)} |"
+                f"| {msg('Time')} | {msg('{seconds:.1f}s', seconds=self.base_time)} "
+                f"| {msg('{seconds:.1f}s', seconds=self.head_time)} "
+                f"| {msg.number(self.head_time - self.base_time, '+,.1f')}{msg('s')} |"
             ),
         ]
         if self.base_usage or self.head_usage:
             before = self.base_usage.total_tokens if self.base_usage else 0
             after = self.head_usage.total_tokens if self.head_usage else 0
-            lines.append(f"| Agent tokens | {before:,} | {after:,} | {_signed(after - before)} |")
-        lines += ["", f"{quiet} scenario(s) unchanged.", ""]
+            lines.append(
+                f"| {msg('Agent tokens')} | {msg.number(before, ',')} | {msg.number(after, ',')} | "
+                f"{msg.number(after - before, '+,.0f')} |"
+            )
+        lines += ["", msg("{count} scenario(s) unchanged.", count=quiet), ""]
         return "\n".join(lines)
 
 
@@ -539,10 +597,10 @@ def _md(text: str) -> str:
     return text.replace("\n", " ").replace("|", "\\|")
 
 
-def _rate_change(before: float | None, after: float | None) -> str:
+def _rate_change(before: float | None, after: float | None, msg: ReportMessages) -> str:
     if before is None or after is None:
         return "-"
-    return _signed((after - before) * 100, " pt")
+    return msg.number((after - before) * 100, "+,.0f") + msg(" pt")
 
 
 def diff_reports(base: Mapping[str, Any], head: Mapping[str, Any], *, tolerance: float = 0.0) -> ReportDiff:

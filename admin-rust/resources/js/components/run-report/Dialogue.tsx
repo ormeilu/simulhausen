@@ -1,3 +1,4 @@
+import { getLocale, t } from '@/i18n';
 import { useEffect, useMemo, useRef } from 'react';
 import type { TranscriptData } from './contracts';
 import { Disclosure, focusEvidence, JsonCode, linkClass, mutedClass } from './report-ui';
@@ -6,6 +7,18 @@ export async function decodeTranscript(response: Response): Promise<TranscriptDa
     const body = await response.json();
     if (!Array.isArray(body?.messages)) throw new Error('Invalid transcript');
     return body;
+}
+
+const roleLabels = new Map([
+    ['assistant', 'Agent'],
+    ['user', 'User'],
+    ['system', 'System message'],
+    ['tool', 'Tool'],
+]);
+
+function roleLabel(role: string) {
+    const label = roleLabels.get(role);
+    return getLocale() === 'ru' && label ? t(label) : role;
 }
 
 export function Dialogue({
@@ -47,24 +60,24 @@ export function Dialogue({
     }, [open, replyFocus, data]);
 
     return (
-        <Disclosure label="Recorded dialogue" topic="report.dialogue" open={open} onOpenChange={onOpenChange}>
+        <Disclosure label={t('Recorded dialogue')} topic="report.dialogue" open={open} onOpenChange={onOpenChange}>
             {oversized ? (
                 <p className={mutedClass}>
-                    The transcript exceeds the browser preview limit.{' '}
+                    {t('The transcript exceeds the browser preview limit.')}{' '}
                     <a href={url} className={linkClass}>
-                        Download transcript
+                        {t('Download transcript')}
                     </a>
                 </p>
             ) : state === 'error' ? (
                 <p className={mutedClass} role="status">
-                    Could not read the recorded dialogue.{' '}
+                    {t('Could not read the recorded dialogue.')}{' '}
                     <a href={url} className={linkClass}>
-                        Download transcript
+                        {t('Download transcript')}
                     </a>
                 </p>
             ) : state === 'loading' ? (
                 <p className={mutedClass} role="status">
-                    Reading transcript…
+                    {t('Reading transcript…')}
                 </p>
             ) : (
                 data && (
@@ -81,19 +94,23 @@ export function Dialogue({
                                 }`}
                             >
                                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-                                    <strong>{message.sender || message.role}</strong>
+                                    <strong>{message.sender || roleLabel(message.role)}</strong>
                                     {message.recipient && <span>→ {message.recipient}</span>}
                                     {message.channel && <span className={mutedClass}>· {message.channel}</span>}
                                     {indexSet.has(index) && (
-                                        <small className="text-blue-800 dark:text-blue-200">Evaluated reply</small>
+                                        <small className="text-blue-800 dark:text-blue-200">
+                                            {t('Evaluated reply')}
+                                        </small>
                                     )}
                                 </div>
                                 <p className="wrap-anywhere whitespace-pre-wrap">{message.content}</p>
                                 {tools.get(index)?.map((tool, i) => (
                                     <Disclosure
                                         key={i}
-                                        label={tool.tool_name || `Tool call ${i + 1}`}
-                                        detail={tool.is_paused ? 'Paused' : tool.tool_call_error ? 'Error' : undefined}
+                                        label={tool.tool_name || t('Tool call {number}', { number: i + 1 })}
+                                        detail={
+                                            tool.is_paused ? t('Paused') : tool.tool_call_error ? t('Error') : undefined
+                                        }
                                     >
                                         <JsonCode value={tool} />
                                     </Disclosure>

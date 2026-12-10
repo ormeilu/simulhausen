@@ -1,6 +1,7 @@
+import { getLocale, t } from '@/i18n';
 import DataTable from '@/components/DataTable';
 import { projectPath, type Project, type Review } from '@/components/run-report/contracts';
-import { linkClass, mutedClass, panelClass, ReportField, Status } from '@/components/run-report/report-ui';
+import { linkClass, mutedClass, panelClass, ReportField, Status, statusLabel } from '@/components/run-report/report-ui';
 import { timestamp } from '@/features/projects/timestamp.js';
 import AppLayout from '@/layouts/AppLayout';
 import { Badge, Button, Heading, Select } from '@fluxui-dev/react';
@@ -82,7 +83,7 @@ export default function Calibration(props: CalibrationProps) {
     const base = projectPath(props.project.slug);
     return (
         <AppLayout>
-            <Head title="Judge calibration" />
+            <Head title={t('Judge calibration')} />
             <div className="min-w-0 space-y-4 text-sm">
                 <header className="flex flex-wrap items-end justify-between gap-3">
                     <div className="space-y-2">
@@ -90,11 +91,12 @@ export default function Calibration(props: CalibrationProps) {
                             {props.project.name}
                         </Link>
                         <Heading level={1} size="2xl">
-                            Judge calibration
+                            {t('Judge calibration')}
                         </Heading>
                         <p className={`max-w-[62ch] ${mutedClass}`}>
-                            Compare judge verdicts with your team’s reviews across recordings or inspect a single
-                            regrade.
+                            {t(
+                                'Compare judge verdicts with your team’s reviews across recordings or inspect a single regrade.',
+                            )}
                         </p>
                     </div>
                     <a
@@ -102,7 +104,7 @@ export default function Calibration(props: CalibrationProps) {
                         href={base + '/calibration/export'}
                         download
                     >
-                        <ArrowDownTrayIcon className="size-4" /> Export reviews
+                        <ArrowDownTrayIcon className="size-4" /> {t('Export reviews')}
                     </a>
                 </header>
                 <CalibrationContent
@@ -147,7 +149,7 @@ function CalibrationContent({
         <div className="space-y-4">
             <section className={`${panelClass} space-y-4`} aria-labelledby="calibration-set">
                 <Heading level={2} id="calibration-set" size="lg" className="flex items-center gap-2">
-                    <ScaleIcon className="size-5" /> Calibration set
+                    <ScaleIcon className="size-5" /> {t('Calibration set')}
                 </Heading>
                 {datasetCandidates.length ? (
                     <form
@@ -168,8 +170,8 @@ function CalibrationContent({
                     >
                         <div className="min-w-0 grow sm:max-w-md">
                             <Select
-                                label="Candidate judge"
-                                placeholder="Choose a judge and environment"
+                                label={t('Candidate judge')}
+                                placeholder={t('Choose a judge and environment')}
                                 value={selectedDataset}
                                 onValueChange={setSelectedDataset}
                                 required
@@ -187,13 +189,14 @@ function CalibrationContent({
                             loading={visiting === 'dataset'}
                             disabled={!selectedDataset || isDatasetCurrent}
                         >
-                            Compare across recordings
+                            {t('Compare across recordings')}
                         </Button>
                     </form>
                 ) : (
                     <p className={mutedClass}>
-                        Regrade a reviewed recording with a registered judge to start evaluating that judge across the
-                        project’s reviews.
+                        {t(
+                            'Regrade a reviewed recording with a registered judge to start evaluating that judge across the project’s reviews.',
+                        )}
                     </p>
                 )}
                 {dataset && isDatasetCurrent && (
@@ -203,89 +206,101 @@ function CalibrationContent({
                                 {dataset.selection.judge} · {dataset.selection.environment}
                             </strong>
                             <p className={mutedClass}>
-                                {dataset.regraded_recordings} of {dataset.recordings} reviewed recordings have a
-                                completed regrade for this candidate.
+                                {t(
+                                    '{completed} of {total} reviewed recordings have a completed regrade for this candidate.',
+                                    {
+                                        completed: dataset.regraded_recordings,
+                                        total: dataset.recordings,
+                                    },
+                                )}
                             </p>
                             <p className={mutedClass}>
-                                Uses the latest completed regrade per recording. Agreement uses the {dataset.paired} of{' '}
-                                {dataset.rows.length} reviews with verdicts from both evaluations.
+                                {t(
+                                    'Uses the latest completed regrade per recording. Agreement uses the {paired} of {total} reviews with verdicts from both evaluations.',
+                                    {
+                                        paired: dataset.paired,
+                                        total: dataset.rows.length,
+                                    },
+                                )}
                             </p>
                         </div>
                         <div className="grid gap-3 sm:grid-cols-2">
                             <Agreement
-                                label="Original evaluation"
+                                label={t('Original evaluation')}
                                 matched={dataset.original_matches}
                                 total={dataset.paired}
                             />
                             <Agreement
-                                label="Candidate judge"
+                                label={t('Candidate judge')}
                                 matched={dataset.candidate_matches}
                                 total={dataset.paired}
                             />
                         </div>
                         {!!dataset.rows.length && (
                             <DataTable
-                                label="Calibration set verdicts"
+                                labelKey="Calibration set verdicts"
                                 rows={dataset.rows}
                                 rowKey={(row) => String(row.id)}
                                 columns={[
                                     {
                                         key: 'scenario',
-                                        label: 'Recording',
+                                        label: t('Recording'),
                                         value: (row) => row.scenario,
                                         render: (row) => (
                                             <>
                                                 <strong>{row.scenario}</strong>
-                                                <p className={mutedClass}>Attempt {row.source_id.slice(0, 8)}</p>
+                                                <p className={mutedClass}>
+                                                    {t('Attempt {id}', { id: row.source_id.slice(0, 8) })}
+                                                </p>
                                             </>
                                         ),
                                     },
                                     {
                                         key: 'criterion',
-                                        label: 'Criterion',
+                                        label: t('Criterion'),
                                         value: (row) => row.criterion,
                                         render: renderCriterion,
                                     },
                                     {
                                         key: 'human',
-                                        label: 'Human review',
+                                        label: t('Human review'),
                                         value: (row) => row.human,
                                         render: (row) => <Status value={row.human} />,
                                     },
                                     {
                                         key: 'original',
-                                        label: 'Original',
+                                        label: t('Original'),
                                         value: (row) => row.original,
                                         render: (row) => (
                                             <DatasetEvaluation
                                                 row={row}
                                                 verdict={row.original}
-                                                label="Open source attempt"
+                                                label={t('Open source attempt')}
                                                 href={attemptUrl(row.source_run, row.source_id)}
                                             />
                                         ),
                                     },
                                     {
                                         key: 'candidate',
-                                        label: 'Regrade',
+                                        label: t('Regrade'),
                                         value: (row) => row.candidate,
                                         render: (row) =>
                                             row.candidate_run && row.candidate_id ? (
                                                 <DatasetEvaluation
                                                     row={row}
                                                     verdict={row.candidate}
-                                                    label="Open regrade attempt"
+                                                    label={t('Open regrade attempt')}
                                                     href={attemptUrl(row.candidate_run, row.candidate_id)}
                                                 />
                                             ) : (
-                                                'No regrade'
+                                                t('No regrade')
                                             ),
                                     },
                                 ]}
                             />
                         )}
                         <Link className={linkClass} href={calibration}>
-                            All reviews
+                            {t('All reviews')}
                         </Link>
                     </>
                 )}
@@ -293,7 +308,7 @@ function CalibrationContent({
 
             <section className={`${panelClass} space-y-4`} aria-labelledby="calibration-pair">
                 <Heading level={2} id="calibration-pair" size="lg" className="flex items-center gap-2">
-                    <ArrowsRightLeftIcon className="size-5" /> Compare one recording
+                    <ArrowsRightLeftIcon className="size-5" /> {t('Compare one recording')}
                 </Heading>
                 {sources.length ? (
                     <form
@@ -311,29 +326,29 @@ function CalibrationContent({
                             );
                         }}
                     >
-                        <ReportField label="Recorded attempt" topic="calibration.source">
+                        <ReportField label={t('Recorded attempt')} topic="calibration.source">
                             {(id) => (
                                 <Select
                                     id={id}
-                                    placeholder="Choose recorded evidence"
+                                    placeholder={t('Choose recorded evidence')}
                                     value={original}
                                     required
                                     onValueChange={chooseSource}
                                 >
                                     {sources.map((item) => (
                                         <Select.Option key={item.id} value={item.id}>
-                                            {item.name || item.scenario_id} · {timestamp(item.created_at)} ·{' '}
-                                            {item.id.slice(0, 8)}
+                                            {item.name || item.scenario_id} · {timestamp(item.created_at, getLocale())}{' '}
+                                            · {item.id.slice(0, 8)}
                                         </Select.Option>
                                     ))}
                                 </Select>
                             )}
                         </ReportField>
-                        <ReportField label="Regrade" topic="calibration.attempt">
+                        <ReportField label={t('Regrade')} topic="calibration.attempt">
                             {(id) => (
                                 <Select
                                     id={id}
-                                    placeholder={source ? 'Choose a regrade' : 'Choose the original first'}
+                                    placeholder={source ? t('Choose a regrade') : t('Choose the original first')}
                                     value={candidate}
                                     disabled={!source}
                                     required
@@ -341,8 +356,9 @@ function CalibrationContent({
                                 >
                                     {source?.regrades.map((item) => (
                                         <Select.Option key={item.id} value={item.id}>
-                                            {item.judge || 'Scenario judge'} · {timestamp(item.created_at)} ·{' '}
-                                            {item.status} · {item.id.slice(0, 8)}
+                                            {item.judge || t('Scenario judge')} ·{' '}
+                                            {timestamp(item.created_at, getLocale())} · {statusLabel(item.status)} ·{' '}
+                                            {item.id.slice(0, 8)}
                                         </Select.Option>
                                     ))}
                                 </Select>
@@ -355,13 +371,14 @@ function CalibrationContent({
                             loading={visiting === 'pair'}
                             disabled={!candidate || (!!comparison && !selectionChanged)}
                         >
-                            Compare verdicts
+                            {t('Compare verdicts')}
                         </Button>
                     </form>
                 ) : (
                     <p className={mutedClass}>
-                        Open a run, record a human review for a criterion, then choose “Regrade saved evidence” in
-                        Attempt actions. The pair will appear here.
+                        {t(
+                            'Open a run, record a human review for a criterion, then choose “Regrade saved evidence” in Attempt actions. The pair will appear here.',
+                        )}
                     </p>
                 )}
             </section>
@@ -370,24 +387,25 @@ function CalibrationContent({
                 <section className={`${panelClass} space-y-4`} aria-labelledby="judge-agreement">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <Heading level={2} id="judge-agreement" size="lg" className="flex items-center gap-2">
-                            <ScaleIcon className="size-5" /> Judge agreement
+                            <ScaleIcon className="size-5" /> {t('Judge agreement')}
                         </Heading>
                         <Link className={linkClass} href={calibration}>
-                            All reviews
+                            {t('All reviews')}
                         </Link>
                     </div>
                     {displayedSource && (
                         <div className="space-y-1">
-                            <p className={mutedClass}>Shared recording</p>
+                            <p className={mutedClass}>{t('Shared recording')}</p>
                             <strong>{displayedSource.name || displayedSource.scenario_id}</strong>
                             <p className={mutedClass}>
-                                Attempt {displayedSource.id.slice(0, 8)} · {timestamp(displayedSource.created_at)}
+                                {t('Attempt {id}', { id: displayedSource.id.slice(0, 8) })} ·{' '}
+                                {timestamp(displayedSource.created_at, getLocale())}
                             </p>
                         </div>
                     )}
                     <div className="grid gap-3 sm:grid-cols-2">
                         {(['original', 'candidate'] as const).map((key) => {
-                            const label = key === 'original' ? 'Original evaluation' : 'Regrade';
+                            const label = key === 'original' ? t('Original evaluation') : t('Regrade');
                             const record = key === 'original' ? displayedSource : displayedRegrade;
                             const paired = comparison.rows.filter((row) => row[key] != null);
                             return (
@@ -399,7 +417,8 @@ function CalibrationContent({
                                     missing={comparison.rows.length - paired.length}
                                     details={
                                         <>
-                                            {record?.judge || 'Scenario judge'} · {timestamp(record?.created_at)}
+                                            {record?.judge || t('Scenario judge')} ·{' '}
+                                            {timestamp(record?.created_at, getLocale())}
                                         </>
                                     }
                                 />
@@ -408,49 +427,51 @@ function CalibrationContent({
                     </div>
                     <div className="flex flex-wrap gap-3">
                         <Link className={linkClass} href={attemptUrl(comparison.source_run, comparison.source_id)}>
-                            Open original evaluation
+                            {t('Open original evaluation')}
                         </Link>
                         <Link
                             className={linkClass}
                             href={attemptUrl(comparison.candidate_run, comparison.candidate_id)}
                         >
-                            Open regrade
+                            {t('Open regrade')}
                         </Link>
                     </div>
                     {comparison.rows.length ? (
                         <DataTable
-                            label="Verdicts by criterion"
+                            labelKey="Verdicts by criterion"
                             rows={comparison.rows}
                             rowKey={(row) => String(row.id)}
                             columns={[
                                 {
                                     key: 'criterion',
-                                    label: 'Criterion',
+                                    label: t('Criterion'),
                                     value: (row) => row.criterion,
                                     render: renderCriterion,
                                 },
                                 {
                                     key: 'human',
-                                    label: 'Human review',
+                                    label: t('Human review'),
                                     value: (row) => row.human,
                                     render: (row) => <Status value={row.human} />,
                                 },
                                 {
                                     key: 'original',
-                                    label: 'Original',
+                                    label: t('Original'),
                                     value: (row) => row.original,
                                     render: (row) => <Status value={row.original || 'unavailable'} />,
                                 },
                                 {
                                     key: 'candidate',
-                                    label: 'Regrade',
+                                    label: t('Regrade'),
                                     value: (row) => row.candidate,
                                     render: (row) => <Status value={row.candidate || 'unavailable'} />,
                                 },
                             ]}
                         />
                     ) : (
-                        <p className={mutedClass}>Record a human review on the original run to measure agreement.</p>
+                        <p className={mutedClass}>
+                            {t('Record a human review on the original run to measure agreement.')}
+                        </p>
                     )}
                 </section>
             )}
@@ -460,13 +481,13 @@ function CalibrationContent({
                     <div className="flex items-center gap-2">
                         <ChatBubbleLeftRightIcon className="size-5" />
                         <Heading level={2} id="human-reviews" size="lg">
-                            Human reviews
+                            {t('Human reviews')}
                         </Heading>
                         <Badge size="sm">{reviews?.total ?? 0}</Badge>
                     </div>
                     {reviews?.data?.length ? (
                         <DataTable
-                            label="Human reviews"
+                            labelKey="Human reviews"
                             rows={reviews.data}
                             rowKey={(row) => String(row.id)}
                             sort={reviewSort ?? undefined}
@@ -479,7 +500,7 @@ function CalibrationContent({
                             columns={[
                                 {
                                     key: 'scenario',
-                                    label: 'Scenario',
+                                    label: t('Scenario'),
                                     value: (row) => row.scenario_id,
                                     render: (row) => (
                                         <Link className={linkClass} href={attemptUrl(row.run_id, row.job_id)}>
@@ -487,16 +508,16 @@ function CalibrationContent({
                                         </Link>
                                     ),
                                 },
-                                { key: 'criterion', label: 'Criterion', value: (row) => row.criterion },
+                                { key: 'criterion', label: t('Criterion'), value: (row) => row.criterion },
                                 {
                                     key: 'human',
-                                    label: 'Human verdict',
+                                    label: t('Human verdict'),
                                     value: (row) => row.verdict,
                                     render: (row) => <Status value={row.verdict} />,
                                 },
                                 {
                                     key: 'review',
-                                    label: 'Review',
+                                    label: t('Review'),
                                     value: (row) => row.reason,
                                     render: (row) => (
                                         <>
@@ -509,19 +530,19 @@ function CalibrationContent({
                         />
                     ) : (
                         <p className={mutedClass}>
-                            No human reviews yet. Open a run and review a criterion to add one.
+                            {t('No human reviews yet. Open a run and review a criterion to add one.')}
                         </p>
                     )}
                     {(reviews?.prev_page_url || reviews?.next_page_url) && (
-                        <nav aria-label="Review pages" className="flex gap-3">
+                        <nav aria-label={t('Review pages')} className="flex gap-3">
                             {reviews.prev_page_url && (
                                 <Link className={linkClass} href={reviews.prev_page_url}>
-                                    Previous
+                                    {t('Previous')}
                                 </Link>
                             )}
                             {reviews.next_page_url && (
                                 <Link className={linkClass} href={reviews.next_page_url}>
-                                    Next
+                                    {t('Next')}
                                 </Link>
                             )}
                         </nav>
@@ -538,10 +559,12 @@ function renderCriterion(row: VerdictRow) {
             <strong>{row.criterion}</strong>
             <p className={`${mutedClass} whitespace-pre-wrap`}>{row.reason}</p>
             {row.expected_answer && (
-                <p className={`${mutedClass} whitespace-pre-wrap`}>Expected answer · {row.expected_answer}</p>
+                <p className={`${mutedClass} whitespace-pre-wrap`}>
+                    {t('Expected answer · {answer}', { answer: row.expected_answer })}
+                </p>
             )}
             <p className={mutedClass}>
-                {row.reviewer || 'Reviewer'} · {timestamp(row.reviewed_at)}
+                {row.reviewer || t('Reviewer')} · {timestamp(row.reviewed_at, getLocale())}
             </p>
         </>
     );
@@ -562,7 +585,9 @@ function DatasetEvaluation({
         <div className="space-y-1">
             <Status value={verdict || 'unavailable'} />
             {verdict != null && verdict !== row.human && (
-                <p className="text-sm font-medium text-amber-800 dark:text-amber-200">Differs from human review</p>
+                <p className="text-sm font-medium text-amber-800 dark:text-amber-200">
+                    {t('Differs from human review')}
+                </p>
             )}
             <p>
                 <Link className={linkClass} href={href} aria-label={`${label} · ${row.scenario} · ${row.criterion}`}>
@@ -596,19 +621,21 @@ function Agreement({
                         <strong className="tabular-nums">
                             {matched} / {total}
                         </strong>{' '}
-                        agreed with human review
+                        {t('agreed with human review')}
                     </p>
                     <progress
                         className="block h-2 w-full accent-emerald-600"
                         max={total}
                         value={matched}
-                        aria-label={label + ' agreement with human reviews'}
+                        aria-label={t('{label} agreement with human reviews', { label })}
                     />
                 </>
             ) : (
-                <p className={mutedClass}>No paired verdicts</p>
+                <p className={mutedClass}>{t('No paired verdicts')}</p>
             )}
-            {!!missing && <p className={mutedClass}>{missing} without a judge verdict</p>}
+            {!!missing && (
+                <p className={mutedClass}>{t('Reviews without a judge verdict: {count}', { count: missing })}</p>
+            )}
         </div>
     );
 }

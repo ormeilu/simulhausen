@@ -79,9 +79,9 @@ function spanTiming(node: TraceLine, now: number, live: boolean) {
         : { start, end: Math.max(start, node.last), prefix: '≥' };
 }
 
-export function elapsed(node: TraceLine, now: number, live: boolean) {
+export function elapsed(node: TraceLine, now: number, live: boolean, formatDuration = duration) {
     const timing = spanTiming(node, now, live);
-    return timing ? timing.prefix + duration(timing.end - timing.start) : '—';
+    return timing ? timing.prefix + formatDuration(timing.end - timing.start) : '—';
 }
 
 export function traceTimeline(stream: Stream, now: number, live: boolean) {

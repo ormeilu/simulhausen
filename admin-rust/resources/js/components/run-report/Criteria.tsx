@@ -1,17 +1,26 @@
+import { t } from '@/i18n';
 import { Checkbox, Heading } from '@fluxui-dev/react';
 import { ChevronRightIcon, ClipboardDocumentListIcon } from '@fluxui-dev/react/icons';
 import { useCallback, useId, type Ref } from 'react';
 import type { Artifact, Criterion, Job } from './contracts';
 import {
     compareSnapshotRows,
-    criterionTitle,
     evidenceDefinition,
     isReplyCriterion,
     recordedReplies,
     recordedSnapshot,
     readSavedScenario,
 } from './criteria-data';
-import { Disclosure, linkClass, mutedClass, panelClass, ReportHelp, Status } from './report-ui';
+import {
+    criterionTitle,
+    Disclosure,
+    linkClass,
+    mutedClass,
+    panelClass,
+    recordCountDifference,
+    ReportHelp,
+    Status,
+} from './report-ui';
 import { SnapshotPreview } from './Snapshots';
 import { useArtifact } from './use-artifact';
 
@@ -82,11 +91,11 @@ export function Criteria({
 
     let diagnosis: string | undefined;
     if (criterion.mark === 'fail' && difference) {
-        if (difference.reordered) diagnosis = 'The recorded rows are in a different order.';
+        if (difference.reordered) diagnosis = t('The recorded rows are in a different order.');
         else if (difference.duplicateExtras === 1 && difference.extra.length === 1 && !difference.missing.length) {
-            diagnosis = 'The recorded state contains a duplicate of an expected row.';
+            diagnosis = t('The recorded state contains a duplicate of an expected row.');
         } else if (difference.missing.length && difference.extra.length) {
-            diagnosis = 'Some recorded rows differ from the expected rows.';
+            diagnosis = t('Some recorded rows differ from the expected rows.');
         }
     }
 
@@ -102,9 +111,9 @@ export function Criteria({
                         ref={multiple ? undefined : titleRef}
                         tabIndex={multiple ? undefined : -1}
                     >
-                        {multiple ? 'Criteria' : title}
+                        {multiple ? t('Criteria') : title}
                     </Heading>
-                    <ReportHelp label="Criteria" topic="run.criteria.results" />
+                    <ReportHelp label={t('Criteria')} topic="run.criteria.results" />
                 </div>
                 {!multiple && criterion.mark !== runStatus && <Status value={criterion.mark} />}
             </div>
@@ -118,10 +127,10 @@ export function Criteria({
                                 <span key={mark} className={`basis-0 ${color}`} style={{ flexGrow: count }} />
                             ))}
                     </div>
-                    <ul aria-label="Criterion outcomes" className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                    <ul aria-label={t('Criterion outcomes')} className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
                         {tallies.map(({ mark, label, count }) => (
                             <li key={mark}>
-                                <strong>{count}</strong> {label}
+                                <strong>{count}</strong> {t(label)}
                             </li>
                         ))}
                     </ul>
@@ -136,9 +145,9 @@ export function Criteria({
                                 <Checkbox
                                     checked={issuesOnly}
                                     onCheckedChange={onIssuesChange}
-                                    label="Failed and unverified only"
+                                    label={t('Failed and unverified only')}
                                 />
-                                <ReportHelp label="Failed and unverified only" topic="run.criteria.filter" />
+                                <ReportHelp label={t('Failed and unverified only')} topic="run.criteria.filter" />
                             </div>
                         )}
                         <div className="max-h-80 overflow-y-auto rounded-md border border-zinc-200 p-1 dark:border-zinc-700">
@@ -155,7 +164,7 @@ export function Criteria({
                                         {row.name || (row.snapshot ? criterionTitle(row) : row.label)}
                                         {row.step != null && (
                                             <small className="block text-zinc-500 dark:text-zinc-300">
-                                                Step {row.step + 1}
+                                                {t('Step {number}', { number: row.step + 1 })}
                                             </small>
                                         )}
                                     </span>
@@ -187,7 +196,9 @@ export function Criteria({
                             {reviewLink.label}
                         </a>
                     )}
-                    {criterion.step != null && <p className={mutedClass}>Checkpoint at step {criterion.step + 1}</p>}
+                    {criterion.step != null && (
+                        <p className={mutedClass}>{t('Checkpoint at step {number}', { number: criterion.step + 1 })}</p>
+                    )}
                     {!isReply && !snapshotName && criterion.label !== title && (
                         <p className="wrap-anywhere">{criterion.label}</p>
                     )}
@@ -197,8 +208,7 @@ export function Criteria({
                                 Array.isArray(observation?.value) &&
                                 expected.length !== observation.value.length && (
                                     <p className="font-medium">
-                                        Expected {expected.length} {expected.length === 1 ? 'record' : 'records'} ·
-                                        observed {observation.value.length}
+                                        {recordCountDifference(expected.length, observation.value.length)}
                                     </p>
                                 )}
                             {diagnosis && <p className="font-medium text-amber-800 dark:text-amber-200">{diagnosis}</p>}
@@ -208,23 +218,23 @@ export function Criteria({
                                 }
                             >
                                 {hasExpected && (
-                                    <EvidenceBlock title="Expected state">
+                                    <EvidenceBlock title={t('Expected state')}>
                                         <SnapshotPreview
                                             value={expected}
                                             columns={difference?.columns}
                                             unmatched={difference?.missing}
-                                            difference="Missing from recorded state"
+                                            difference={t('Missing from recorded state')}
                                         />
                                     </EvidenceBlock>
                                 )}
-                                <EvidenceBlock title="Recorded state">
+                                <EvidenceBlock title={t('Recorded state')}>
                                     {observation ? (
                                         <>
                                             <SnapshotPreview
                                                 value={observation.value}
                                                 columns={difference?.columns}
                                                 unmatched={difference?.extra}
-                                                difference="Extra in recorded state"
+                                                difference={t('Extra in recorded state')}
                                             />
                                             <p className={mutedClass}>
                                                 <a
@@ -244,18 +254,20 @@ export function Criteria({
                                                 >
                                                     {observation.name}
                                                 </a>{' '}
-                                                · Step {observation.step + 1}
+                                                · {t('Step {number}', { number: observation.step + 1 })}
                                             </p>
                                         </>
                                     ) : (
                                         <p className={mutedClass}>
-                                            Recorded state for {snapshotName} is unavailable for this check.
+                                            {t('Recorded state for {snapshot} is unavailable for this check.', {
+                                                snapshot: snapshotName,
+                                            })}
                                         </p>
                                     )}
                                 </EvidenceBlock>
                             </div>
                             {!hasExpected && criterion.type === 'snapshot_equals' && criterion.label !== title && (
-                                <Disclosure key={criterion.key} label="Saved check description">
+                                <Disclosure key={criterion.key} label={t('Saved check description')}>
                                     <p>{criterion.label}</p>
                                 </Disclosure>
                             )}
@@ -266,16 +278,16 @@ export function Criteria({
                             {criterion.mark === 'fail' && !!replies?.length && (
                                 <p className="font-medium text-amber-800 dark:text-amber-200">
                                     {criterion.type === 'reply_contains'
-                                        ? 'None of the evaluated agent replies contained the required text.'
-                                        : 'An evaluated agent reply contained the forbidden text.'}
+                                        ? t('None of the evaluated agent replies contained the required text.')
+                                        : t('An evaluated agent reply contained the forbidden text.')}
                                 </p>
                             )}
                             <div className="grid gap-3 lg:grid-cols-[repeat(2,minmax(0,1fr))]">
                                 <EvidenceBlock
                                     title={
                                         criterion.type === 'reply_contains'
-                                            ? 'At least one reply must contain'
-                                            : 'No reply may contain'
+                                            ? t('At least one reply must contain')
+                                            : t('No reply may contain')
                                     }
                                 >
                                     {definition?.text ? (
@@ -284,57 +296,64 @@ export function Criteria({
                                                 {definition.text}
                                             </code>
                                             <small className={mutedClass}>
-                                                {definition.case_sensitive ? 'Case-sensitive' : 'Case-insensitive'}
+                                                {definition.case_sensitive
+                                                    ? t('Case-sensitive')
+                                                    : t('Case-insensitive')}
                                             </small>
                                         </p>
                                     ) : (
                                         <p className="wrap-anywhere">{criterion.label}</p>
                                     )}
                                 </EvidenceBlock>
-                                <EvidenceBlock title="Recorded agent replies">
+                                <EvidenceBlock title={t('Recorded agent replies')}>
                                     {transcriptState === 'loading' ? (
                                         <p role="status" className={mutedClass}>
-                                            Reading transcript…
+                                            {t('Reading transcript…')}
                                         </p>
                                     ) : !replies ? (
                                         <p className={mutedClass}>
                                             {oversized
-                                                ? 'The transcript exceeds the browser preview limit.'
+                                                ? t('The transcript exceeds the browser preview limit.')
                                                 : criterion.step == null
-                                                  ? 'The evaluated replies are unavailable.'
-                                                  : 'The replies evaluated at this checkpoint are unavailable.'}
+                                                  ? t('The evaluated replies are unavailable.')
+                                                  : t('The replies evaluated at this checkpoint are unavailable.')}
                                             {transcriptUrl && (
                                                 <>
                                                     {' '}
                                                     <a href={transcriptUrl} className={linkClass}>
-                                                        Download transcript
+                                                        {t('Download transcript')}
                                                     </a>
                                                 </>
                                             )}
                                         </p>
                                     ) : !replies.length ? (
-                                        <p className={mutedClass}>No agent replies were recorded for this check.</p>
+                                        <p className={mutedClass}>
+                                            {t('No agent replies were recorded for this check.')}
+                                        </p>
                                     ) : (
                                         <ol className="max-h-72 space-y-3 overflow-y-auto">
                                             {replies.map((reply) => (
                                                 <li key={reply.index} className="space-y-1">
                                                     <small className={mutedClass}>
-                                                        Agent · message {reply.index + 1}
+                                                        {t('Agent · message {number}', { number: reply.index + 1 })}
                                                     </small>
                                                     <blockquote className="wrap-anywhere whitespace-pre-wrap">
-                                                        {reply.content || '(Empty reply)'}
+                                                        {reply.content || t('(Empty reply)')}
                                                     </blockquote>
                                                     {criterion.mark === 'fail' && (
                                                         <a
                                                             className={linkClass}
                                                             href={'#dialogue-message-' + reply.index}
-                                                            aria-label={`View message ${reply.index + 1} in recorded dialogue`}
+                                                            aria-label={t(
+                                                                'View message {number} in recorded dialogue',
+                                                                { number: reply.index + 1 },
+                                                            )}
                                                             onClick={(event) => {
                                                                 event.preventDefault();
                                                                 onShowReply(reply.index);
                                                             }}
                                                         >
-                                                            View in recorded dialogue
+                                                            {t('View in recorded dialogue')}
                                                         </a>
                                                     )}
                                                 </li>
@@ -349,7 +368,7 @@ export function Criteria({
                         <p className="wrap-anywhere whitespace-pre-wrap">{criterion.reasoning}</p>
                     )}
                     {criterion.kind === 'judge' && !criterion.reasoning && (
-                        <p className={mutedClass}>No reasoning was saved for this verdict.</p>
+                        <p className={mutedClass}>{t('No reasoning was saved for this verdict.')}</p>
                     )}
                 </article>
             </div>

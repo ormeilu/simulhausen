@@ -1,9 +1,12 @@
+import { getLocale, t } from '@/i18n';
 import FieldHelp from '@/components/FieldHelp';
 import { fieldHelp } from '@/features/declarations/fieldHelp.js';
 import { writeJson } from '@/features/declarations/scenarioDocument.js';
 import { Badge, Button, type BadgeColor } from '@fluxui-dev/react';
 import { ChevronRightIcon } from '@fluxui-dev/react/icons';
 import { useId, useState, type ReactNode } from 'react';
+import type { Criterion } from './contracts';
+import { isReplyCriterion } from './criteria-data';
 import { tokenizeJson } from './json-tokens.js';
 
 const statusColors: Record<string, BadgeColor> = {
@@ -22,17 +25,63 @@ const statusColors: Record<string, BadgeColor> = {
     claimed: 'blue',
 };
 
+const statusLabels: Record<string, string> = {
+    active: 'Active',
+    cancelled: 'Cancelled',
+    claimed: 'Claimed',
+    completed: 'Completed',
+    error: 'Error',
+    fail: 'Fail',
+    failed: 'Failed',
+    finished: 'Finished',
+    incomplete: 'Incomplete',
+    inconclusive: 'Unverified',
+    interrupted: 'Interrupted',
+    pass: 'Pass',
+    passed: 'Passed',
+    pending: 'Pending',
+    queued: 'Queued',
+    running: 'Running',
+    unavailable: 'Unavailable',
+    unknown: 'Unknown',
+    unverified: 'Unverified',
+    warn: 'Warning',
+};
+
+export function statusLabel(value?: string | null) {
+    const status = value || 'unknown';
+    const key = status.toLowerCase();
+    return getLocale() === 'ru' && Object.hasOwn(statusLabels, key) ? t(statusLabels[key]) : status;
+}
+
+export function criterionTitle(row: Pick<Criterion, 'name' | 'snapshot' | 'definition' | 'type' | 'label'>) {
+    if (row.name) return row.name;
+    const snapshot = row.snapshot ?? row.definition?.snapshot;
+    if (row.type === 'snapshot_equals' && snapshot) return t('Snapshot · {name}', { name: snapshot });
+    if (isReplyCriterion(row)) return t('Agent reply check');
+    return row.label;
+}
+
+export function recordCountDifference(expected: number, observed: number) {
+    const values = { expected, observed };
+    return expected === 1
+        ? t('Expected {expected} record · observed {observed}', values)
+        : t('Expected {expected} records · observed {observed}', values);
+}
+
+export { gateReason } from '@/i18n';
+
 export function Status({ value }: { value?: string | null }) {
     return (
         <Badge size="sm" color={statusColors[value?.toLowerCase() ?? ''] ?? 'zinc'}>
-            {value || 'unknown'}
+            {statusLabel(value)}
         </Badge>
     );
 }
 
 export function ReportHelp({ label, topic }: { label: string; topic: string }) {
     const copy = fieldHelp[topic];
-    return copy ? <FieldHelp label={label} text={copy[0]} example={copy[1]} /> : null;
+    return copy ? <FieldHelp label={label} text={t(copy[0])} example={t(copy[1])} /> : null;
 }
 
 export function ReportField({
@@ -118,7 +167,7 @@ const tokenClasses = {
 export function JsonCode({
     value,
     source,
-    label = 'JSON evidence',
+    label = t('JSON evidence'),
 }: {
     value?: unknown;
     source?: string;

@@ -32,3 +32,9 @@
 [data-flux-sidebar-collapsed-desktop] .sim-theme-picker {
     display: none;
 }
+[data-flux-sidebar-collapsed-desktop] .sim-language select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    opacity: 0;
+}

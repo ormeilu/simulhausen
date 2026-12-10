@@ -1,3 +1,4 @@
+import { getLocale, serverMessage, t } from '@/i18n';
 import { Badge, Button, Callout, Checkbox, Heading, Input, Select, Text } from '@fluxui-dev/react';
 import { Form, router, useForm, useHttp } from '@inertiajs/react';
 import { useState, type FormEvent } from 'react';
@@ -8,6 +9,7 @@ import { ConfirmAction, editorClass, SecretBox, SettingsSection } from './shared
 
 const aliasGroups = ['targets', 'suites', 'judges'] as const;
 type AliasGroup = (typeof aliasGroups)[number];
+const aliasGroupNames = { targets: 'Targets', suites: 'Suites', judges: 'Judges' } as const;
 interface AliasEdit {
     original: string | null;
     alias: string | null;
@@ -23,6 +25,11 @@ export interface Environment {
 }
 const operations = ['execute', 'repeat', 'regrade'] as const;
 type Operation = (typeof operations)[number];
+const operationNames = { execute: 'Execute', repeat: 'Repeat', regrade: 'Regrade evidence' } as const;
+function operationLabel(operation: Operation) {
+    return getLocale() === 'en' ? operation : t(operationNames[operation] ?? operation);
+}
+
 export interface Runner {
     id: string;
     name: string;
@@ -64,17 +71,17 @@ export default function ExecutionSettings({
         try {
             onToken(await rotate.post(`${path}/runners/${id}/rotate`));
         } catch {
-            setFailure('Could not confirm token rotation. Check the runner before retrying.');
+            setFailure(t('Could not confirm token rotation. Check the runner before retrying.'));
         }
     }
 
     return (
         <>
             <SettingsSection
-                title="Environments"
+                title={t('Environments')}
                 action={
                     <Button type="button" onClick={() => setEnvironment('new')}>
-                        Add environment
+                        {t('Add environment')}
                     </Button>
                 }
             >
@@ -88,13 +95,13 @@ export default function ExecutionSettings({
                 )}
                 {environments.length ? (
                     <DataTable
-                        label="Environments"
+                        labelKey="Environments"
                         rows={environments}
                         rowKey={(row) => row.id}
                         columns={[
                             {
                                 key: 'name',
-                                label: 'Name',
+                                label: t('Name'),
                                 value: (row) => row.name,
                                 render: (row) => (
                                     <>
@@ -103,30 +110,34 @@ export default function ExecutionSettings({
                                     </>
                                 ),
                             },
-                            { key: 'version', label: 'Application version', value: (row) => row.application_version },
+                            {
+                                key: 'version',
+                                label: t('Application version'),
+                                value: (row) => row.application_version,
+                            },
                             {
                                 key: 'authors',
-                                label: 'Author runs',
-                                value: (row) => (row.authors_can_run ? 'Allowed' : 'Admin only'),
+                                label: t('Author runs'),
+                                value: (row) => (row.authors_can_run ? t('Allowed') : t('Admin only')),
                             },
                             {
                                 key: 'actions',
-                                label: 'Actions',
+                                label: t('Actions'),
                                 sortable: false,
                                 render: (row) => (
                                     <Button type="button" size="sm" onClick={() => setEnvironment(row)}>
-                                        Edit
+                                        {t('Edit')}
                                     </Button>
                                 ),
                             },
                         ]}
                     />
                 ) : (
-                    <Text>No environments registered.</Text>
+                    <Text>{t('No environments registered.')}</Text>
                 )}
             </SettingsSection>
             <SettingsSection
-                title="Runners"
+                title={t('Runners')}
                 action={
                     <Button
                         type="button"
@@ -136,16 +147,16 @@ export default function ExecutionSettings({
                             setRunner('new');
                         }}
                     >
-                        Register runner
+                        {t('Register runner')}
                     </Button>
                 }
             >
                 {failure && <Callout variant="danger" heading={failure} role="alert" />}
                 {secret && (
                     <SecretBox
-                        label="Runner token"
+                        label={t('Runner token')}
                         value={secret.runnerToken}
-                        detail={`${secret.status} Copy this token to the runner now.`}
+                        detail={serverMessage(secret.status) + ' ' + t('Copy this token to the runner now.')}
                         onClose={() => setSecret(null)}
                     />
                 )}
@@ -162,40 +173,44 @@ export default function ExecutionSettings({
                 )}
                 {runners.length ? (
                     <DataTable
-                        label="Runners"
+                        labelKey="Runners"
                         rows={runners}
                         rowKey={(row) => row.id}
                         columns={[
-                            { key: 'name', label: 'Runner', value: (row) => row.name },
-                            { key: 'environment', label: 'Environment', value: (row) => row.environment },
-                            { key: 'operations', label: 'Operations', value: (row) => row.operations.join(', ') },
+                            { key: 'name', label: t('Runner'), value: (row) => row.name },
+                            { key: 'environment', label: t('Environment'), value: (row) => row.environment },
+                            {
+                                key: 'operations',
+                                label: t('Operations'),
+                                value: (row) => row.operations.map(operationLabel).join(', '),
+                            },
                             {
                                 key: 'state',
-                                label: 'Status',
+                                label: t('Status'),
                                 render: (row) =>
                                     row.revoked_at ? (
-                                        <Badge color="red">Revoked</Badge>
+                                        <Badge color="red">{t('Revoked')}</Badge>
                                     ) : row.last_contact_at ? (
                                         <time dateTime={row.last_contact_at}>
-                                            {new Date(row.last_contact_at).toLocaleString()}
+                                            {new Date(row.last_contact_at).toLocaleString(getLocale())}
                                         </time>
                                     ) : (
-                                        'Awaiting contact'
+                                        t('Awaiting contact')
                                     ),
                             },
                             {
                                 key: 'actions',
-                                label: 'Actions',
+                                label: t('Actions'),
                                 minWidth: 210,
                                 sortable: false,
                                 render: (row) => (
                                     <div className="flex flex-wrap items-start gap-1">
                                         <Button type="button" size="sm" onClick={() => setRunner(row)}>
-                                            Edit operations
+                                            {t('Edit operations')}
                                         </Button>
                                         <ConfirmAction
-                                            label="Rotate token"
-                                            message="The current runner token will stop working."
+                                            label={t('Rotate token')}
+                                            message={t('The current runner token will stop working.')}
                                             disabled={rotate.processing}
                                             onConfirm={() => {
                                                 void rotateToken(row.id);
@@ -203,8 +218,8 @@ export default function ExecutionSettings({
                                         />
                                         {!row.revoked_at && (
                                             <ConfirmAction
-                                                label="Revoke token"
-                                                message="This runner will lose access."
+                                                label={t('Revoke token')}
+                                                message={t('This runner will lose access.')}
                                                 onConfirm={() =>
                                                     router.delete(`${path}/runners/${row.id}`, { preserveScroll: true })
                                                 }
@@ -218,8 +233,8 @@ export default function ExecutionSettings({
                 ) : (
                     <Text>
                         {environments.length
-                            ? 'No runners registered.'
-                            : 'Create an environment before registering a runner.'}
+                            ? t('No runners registered.')
+                            : t('Create an environment before registering a runner.')}
                     </Text>
                 )}
             </SettingsSection>
@@ -261,21 +276,21 @@ function EnvironmentEditor({
 
     return (
         <form onSubmit={save} className={editorClass}>
-            <Heading level={3}>{environment ? 'Edit environment' : 'New environment'}</Heading>
+            <Heading level={3}>{environment ? t('Edit environment') : t('New environment')}</Heading>
             <div className="grid gap-4 sm:grid-cols-2">
                 <Input
-                    label="Name"
+                    label={t('Name')}
                     value={form.data.name}
-                    error={form.errors.name}
+                    error={form.errors.name && serverMessage(form.errors.name)}
                     onChange={(event) => form.setData('name', event.target.value)}
                     autoFocus
                     maxLength={255}
                     required
                 />
                 <Input
-                    label="Slug"
+                    label={t('Slug')}
                     value={form.data.slug}
-                    error={form.errors.slug}
+                    error={form.errors.slug && serverMessage(form.errors.slug)}
                     onChange={(event) => form.setData('slug', event.target.value)}
                     readOnly={!!environment}
                     pattern="[a-z0-9][a-z0-9-]*"
@@ -283,20 +298,20 @@ function EnvironmentEditor({
                     required
                 />
                 <Input
-                    label="Application version"
+                    label={t('Application version')}
                     value={form.data.application_version}
-                    error={form.errors.application_version}
+                    error={form.errors.application_version && serverMessage(form.errors.application_version)}
                     onChange={(event) => form.setData('application_version', event.target.value)}
                     maxLength={255}
                 />
                 <Checkbox
-                    label="Allow authors to run scenarios"
+                    label={t('Allow authors to run scenarios')}
                     checked={form.data.authors_can_run}
                     onCheckedChange={(checked) => form.setData('authors_can_run', checked)}
                 />
             </div>
             <details>
-                <summary className="cursor-pointer text-sm font-medium">Registry aliases</summary>
+                <summary className="cursor-pointer text-sm font-medium">{t('Registry aliases')}</summary>
                 <div className="mt-3 grid gap-4 md:grid-cols-3">
                     {aliasGroups.map((group) => (
                         <AliasFields
@@ -310,7 +325,7 @@ function EnvironmentEditor({
                     ))}
                 </div>
             </details>
-            <EditorActions saving={form.processing} close={close} label="Save environment" />
+            <EditorActions saving={form.processing} close={close} label={t('Save environment')} />
         </form>
     );
 }
@@ -324,11 +339,12 @@ function AliasFields({
     rows: AliasEdit[] | null;
     edit: (rows: AliasEdit[]) => void;
 }) {
+    const groupLabel = getLocale() === 'en' ? group : t(aliasGroupNames[group]);
     return (
         <fieldset className="min-w-0 space-y-2">
-            <legend className="text-sm font-medium capitalize">{group}</legend>
+            <legend className="text-sm font-medium capitalize">{groupLabel}</legend>
             {rows === null ? (
-                <Text>This registry group cannot be edited here.</Text>
+                <Text>{t('This registry group cannot be edited here.')}</Text>
             ) : (
                 <>
                     {rows.map(
@@ -336,7 +352,10 @@ function AliasFields({
                             row.alias !== null && (
                                 <div key={row.original ?? `new-${index}`} className="flex items-center gap-2">
                                     <Input
-                                        aria-label={`${group} alias ${index + 1}`}
+                                        aria-label={t('{group} alias {index}', {
+                                            group: groupLabel,
+                                            index: index + 1,
+                                        })}
                                         value={row.alias}
                                         maxLength={100}
                                         pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"
@@ -360,13 +379,13 @@ function AliasFields({
                                             )
                                         }
                                     >
-                                        Remove
+                                        {t('Remove')}
                                     </Button>
                                 </div>
                             ),
                     )}
                     <Button type="button" size="sm" onClick={() => edit([...rows, { original: null, alias: '' }])}>
-                        Add alias
+                        {t('Add alias')}
                     </Button>
                 </>
             )}
@@ -378,13 +397,16 @@ function OperationFields({ value, change }: { value: Operation[]; change: (value
     return (
         <fieldset className="space-y-2">
             <legend className="mb-1">
-                <FieldHelp label="Operations" text="The runner claims jobs only for its enabled operations." />
+                <FieldHelp
+                    label={t('Operations')}
+                    text={t('The runner claims jobs only for its enabled operations.')}
+                />
             </legend>
             <div className="flex flex-wrap gap-4">
                 {operations.map((operation) => (
                     <Checkbox
                         key={operation}
-                        label={operation}
+                        label={operationLabel(operation)}
                         checked={value.includes(operation)}
                         onCheckedChange={(checked) =>
                             change(checked ? [...value, operation] : value.filter((item) => item !== operation))
@@ -419,12 +441,13 @@ function RunnerRegistration({
         try {
             onToken(
                 await form.post(`${path}/runners`, {
-                    onError: () => setFailure('Check the runner settings and try again.'),
+                    onError: () => setFailure(t('Check the runner settings and try again.')),
                 }),
             );
         } catch {
             setFailure(
-                (message) => message || 'Could not confirm runner registration. Check the runner list before retrying.',
+                (message) =>
+                    message || t('Could not confirm runner registration. Check the runner list before retrying.'),
             );
         }
     }
@@ -435,22 +458,22 @@ function RunnerRegistration({
             }}
             className={editorClass}
         >
-            <Heading level={3}>Register runner</Heading>
+            <Heading level={3}>{t('Register runner')}</Heading>
             {failure && <Callout variant="danger" heading={failure} role="alert" />}
             <Input
-                label="Name"
+                label={t('Name')}
                 value={form.data.name}
                 onChange={(event) => form.setData('name', event.target.value)}
-                error={form.errors.name}
+                error={form.errors.name && serverMessage(form.errors.name)}
                 autoFocus
                 maxLength={255}
                 required
             />
             <Select
-                label="Environment"
+                label={t('Environment')}
                 value={form.data.environment}
                 onValueChange={(value) => form.setData('environment', value)}
-                error={form.errors.environment}
+                error={form.errors.environment && serverMessage(form.errors.environment)}
                 required
             >
                 {environments.map((environment) => (
@@ -460,11 +483,13 @@ function RunnerRegistration({
                 ))}
             </Select>
             <OperationFields value={form.data.operations} change={(value) => form.setData('operations', value)} />
-            {form.errors.operations && <Callout variant="danger" heading={form.errors.operations} role="alert" />}
+            {form.errors.operations && (
+                <Callout variant="danger" heading={serverMessage(form.errors.operations)} role="alert" />
+            )}
             <EditorActions
                 saving={form.processing || !form.data.operations.length}
                 close={close}
-                label="Register runner"
+                label={t('Register runner')}
             />
         </form>
     );
@@ -483,7 +508,7 @@ function RunnerOperations({ path, record, close }: { path: string; record: Runne
         >
             {({ processing }) => (
                 <>
-                    <Heading level={3}>Edit operations for {record.name}</Heading>
+                    <Heading level={3}>{t('Edit operations for {name}', { name: record.name })}</Heading>
                     <OperationFields
                         value={form.data.operations}
                         change={(value) => form.setData('operations', value)}
@@ -491,7 +516,7 @@ function RunnerOperations({ path, record, close }: { path: string; record: Runne
                     <EditorActions
                         saving={processing || !form.data.operations.length}
                         close={close}
-                        label="Save operations"
+                        label={t('Save operations')}
                     />
                 </>
             )}
@@ -506,7 +531,7 @@ function EditorActions({ saving, close, label }: { saving: boolean; close: () =>
                 {label}
             </Button>
             <Button type="button" variant="ghost" onClick={close}>
-                Cancel
+                {t('Cancel')}
             </Button>
         </div>
     );

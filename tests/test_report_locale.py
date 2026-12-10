@@ -1,0 +1,54 @@
+import ast
+from pathlib import Path
+from string import Formatter
+
+import pytest
+
+from simulhausen import diff, reporting
+from simulhausen._report_locale import _RUSSIAN, ReportMessages
+from simulhausen.harbor import judge, transcript
+
+
+def test_catalog_covers_report_messages_and_keeps_interpolation_fields() -> None:
+    messages = (
+        set(diff._SUMMARY_LABELS)
+        | set(diff._SUMMARY_LABELS.values())
+        | set(diff._BASIS_FIELDS)
+        | diff._CASE_REASONS
+        | diff._POLICY_REASONS
+        | {
+            "All gate thresholds met",
+            "Case requires review",
+            "Critical case unverified",
+            "Critical case failed",
+            "product failure",
+            "unverified",
+            "UNVERIFIED",
+        }
+    )
+    for module in (reporting, diff, judge, transcript):
+        source = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        messages.update(
+            node.args[0].value
+            for node in ast.walk(source)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "msg"
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        )
+    assert messages == _RUSSIAN.keys()
+    formatter = Formatter()
+    for english, russian in _RUSSIAN.items():
+        assert english != russian
+        expected = {(field, spec, conv) for _, field, spec, conv in formatter.parse(english) if field}
+        actual = {(field, spec, conv) for _, field, spec, conv in formatter.parse(russian) if field}
+        assert actual == expected, english
+
+
+def test_programmatic_reports_reject_unsupported_locale() -> None:
+    with pytest.raises(ValueError, match="unsupported report locale"):
+        reporting.to_comment([], locale="de")
+    with pytest.raises(ValueError, match="unsupported report locale"):
+        diff.diff_reports({}, {}).to_text(locale="de")
+    assert ReportMessages("ru").text("Custom evidence {payload}") == "Custom evidence {payload}"

@@ -1,4 +1,6 @@
-import { Button, Callout, Input, Link } from '@fluxui-dev/react';
+import PasswordInput from '@/components/PasswordInput';
+import { serverMessage, t } from '@/i18n';
+import { Button, Callout, Link } from '@fluxui-dev/react';
 import { Form, Head } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 
@@ -15,14 +17,14 @@ export default function PasswordSetup() {
 
     return (
         <AuthLayout
-            title="Set your password"
-            description="Choose a password with at least 12 characters."
-            footer={<Link href="/login">Back to sign in</Link>}
+            title={t('Set your password')}
+            description={t('Choose a password with at least 12 characters.')}
+            footer={<Link href="/login">{t('Back to sign in')}</Link>}
         >
-            <Head title="Set your password" />
+            <Head title={t('Set your password')} />
 
             {token !== null && !valid && (
-                <Callout variant="danger" heading="Open the complete password link or ask for a new one." />
+                <Callout variant="danger" heading={t('Open the complete password link or ask for a new one.')} />
             )}
             {valid && (
                 <Form
@@ -34,27 +36,25 @@ export default function PasswordSetup() {
                 >
                     {({ errors, processing }) => (
                         <>
-                            {errors.token && <Callout variant="danger" heading={errors.token} />}
-                            <Input
+                            {errors.token && <Callout variant="danger" heading={serverMessage(errors.token)} />}
+                            <PasswordInput
                                 name="password"
-                                type="password"
-                                label="New password"
+                                label={t('New password')}
                                 autoComplete="new-password"
                                 minLength={12}
-                                viewable
+
                                 required
                             />
-                            <Input
+                            <PasswordInput
                                 name="password_confirmation"
-                                type="password"
-                                label="Confirm password"
+                                label={t('Confirm password')}
                                 autoComplete="new-password"
                                 minLength={12}
-                                viewable
+
                                 required
                             />
                             <Button type="submit" variant="primary" disabled={processing} className="w-full">
-                                Set password
+                                {t('Set password')}
                             </Button>
                         </>
                     )}

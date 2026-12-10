@@ -18,6 +18,7 @@ const modes = [
     'review',
     'table-layout',
     'provenance',
+    'language',
     ...Object.keys(actions),
 ];
 const mode = process.argv[2];
@@ -61,7 +62,10 @@ const browser = await chromium.launch({
     headless: true,
     args: ['--disable-dev-shm-usage'],
 });
-const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+const page = await browser.newPage({
+    locale: mode === 'language' ? 'ru-RU' : 'en-US',
+    viewport: { width: 1360, height: 900 },
+});
 page.setDefaultTimeout(timeout);
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
@@ -481,12 +485,32 @@ async function tableLayout() {
 
 try {
     await open('/login');
-    await field('Email').fill(ADMIN_EMAIL);
-    await field('Password').fill(ADMIN_PASSWORD);
-    await button('Sign in').click();
+    if (mode === 'language') {
+        await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+        await page.getByRole('combobox', { name: 'Interface language' }).selectOption('ru');
+        await page.getByRole('heading', { name: 'Войти', exact: true }).waitFor();
+        assert.equal(await page.locator('html').getAttribute('lang'), 'ru');
+        await field('Электронная почта').fill(ADMIN_EMAIL);
+        await field('Пароль').fill(ADMIN_PASSWORD);
+        await button('Войти').click();
+    } else {
+        await field('Email').fill(ADMIN_EMAIL);
+        await field('Password').fill(ADMIN_PASSWORD);
+        await button('Sign in').click();
+    }
     await page.waitForURL(origin + '/projects');
 
-    if (mode === 'provenance') {
+    if (mode === 'language') {
+        await page.getByRole('heading', { name: 'Проекты', exact: true }).waitFor();
+        await page.reload();
+        await page.getByRole('heading', { name: 'Проекты', exact: true }).waitFor();
+        await open(projectPath + '/settings');
+        await page.getByRole('heading', { name: 'Настройки проекта', exact: true }).waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('header').getByRole('combobox', { name: 'Язык интерфейса' }).selectOption('en');
+        await page.getByRole('heading', { name: 'Project settings', exact: true }).waitFor();
+        assert.equal(await page.locator('html').getAttribute('lang'), 'en');
+    } else if (mode === 'provenance') {
         await provenance();
     } else if (mode === 'provision' || mode === 'submit') {
         if (mode === 'provision') await provision();

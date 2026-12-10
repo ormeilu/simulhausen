@@ -1,0 +1,17 @@
+replicaCount: 2
+image:
+  repository: simulhausen/admin
+  tag: rust-0.1.0
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+# Keys become environment variables: APP_KEY, DB_HOST, DB_DATABASE, DB_USERNAME,
+# DB_PASSWORD, ADMIN_EMAIL, ADMIN_PASSWORD, AWS_BUCKET and the storage credentials.
+existingSecret: simulhausen-admin
+appUrl: http://localhost:8080
+env:
+  DB_CONNECTION: pgsql
+  ARTIFACT_DISK: s3
+service:
+  type: ClusterIP
+  port: 80
+resources: {}

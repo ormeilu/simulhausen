@@ -263,7 +263,7 @@ def render_test_sh(options: ExportOptions) -> str:
     """``tests/test.sh``: the verifier, which must always get to write the reward."""
     if options.mode == "agent":
         purpose = "Grades the dialogue the agent phase recorded in /logs/agent/simulhausen/."
-        command = ["simulhausen", "harbor", "judge"]
+        command = ["simulhausen", "harbor", "judge", "--trial-recording"]
     else:
         purpose = "Plays the dialogue with the agent under test, then grades it (run with `harbor run -a nop`)."
         command = ["simulhausen", "harbor", "run"]

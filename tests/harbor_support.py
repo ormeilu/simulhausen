@@ -66,7 +66,9 @@ def support_agent(
             references = [MessageReferences(query=text, references=[{"content": "refund policy"}])]
         return AgentTurn(content=f"{prefix} reply {len(calls)}: {text}", tools=executions, references=references)
 
-    return sim.function_adapter(reply)
+    return sim.function_adapter(
+        reply, capabilities=sim.AdapterCapabilities(tool_requests="complete", tool_executions="complete")
+    )
 
 
 def broken_factory(**options: Any) -> str:

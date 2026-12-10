@@ -1,0 +1,20 @@
+export default {
+    'Required suite release unavailable (unverified)': 'Выпуск обязательного набора недоступен, проверка не выполнена',
+    'Critical case unverified': 'Критический сценарий не проверен',
+    'Critical product failure': 'Критический сбой продукта',
+    'Insufficient judged attempts': 'Недостаточно оценённых попыток',
+    'No attempts recorded': 'Нет записанных попыток',
+    'Pinned attempt inventory incomplete or repeated': 'В наборе запланированных попыток есть пропуски или повторы',
+    'Trial pass threshold met': 'Порог успешных испытаний достигнут',
+    'Below trial pass threshold': 'Доля успешных испытаний ниже порога',
+    'Incomplete pinned verification: the scheduled attempts were not executed exactly once':
+        'Проверка запланированных попыток не завершена: есть пропуски или повторы',
+    'No scenarios verified': 'Ни один сценарий не проверен',
+    'Verification coverage below min_verification': 'Доля проверенных сценариев ниже min_verification',
+    'Ordinary pass rate below fail_below': 'Доля успешных обычных сценариев ниже fail_below',
+    'Ordinary pass rate below warn_below': 'Доля успешных обычных сценариев ниже warn_below',
+    'All gate thresholds met': 'Все пороги для выпуска достигнуты',
+    'Verification coverage below minimum.': 'Проверено меньше сценариев, чем требуется.',
+    'Ordinary scenario pass rate below fail threshold.': 'Доля успешных обычных сценариев ниже порога FAIL.',
+    'Ordinary scenario pass rate below warn threshold.': 'Доля успешных обычных сценариев ниже порога WARN.',
+};

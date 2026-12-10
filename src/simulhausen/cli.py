@@ -9,7 +9,7 @@ Harbor agents and a CI job need to know:
 * 1: a usage or configuration error, nothing was played, graded or compared;
 * 2: the scenario could not be verified: ``play`` hit a harness failure (the transcript
   is still written), or ``judge``/``run`` came to WARN and wrote no reward;
-* 3: ``report diff --fail-on-regression`` found a regression.
+* 3: ``report diff --fail-on-regression`` found a pass-rate decline with no known change to its comparison basis.
 
 An error of the agent under test is not a harness failure: ``play`` exits 0 and the judge
 grades it FAIL. Harbor records a failed agent phase as an errored trial and retries those
@@ -31,23 +31,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn
 
 from simulhausen import __version__
+from simulhausen._comment_budget import comment_max_bytes
+from simulhausen._report_locale import REPORT_LOCALES, ReportMessages
+from simulhausen._snapshot_report import failure_summary, snapshot_details, snapshot_title
 from simulhausen.diff import diff_reports, load_report
+from simulhausen.events import _EventFileError, event_streams
 from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.export import DEFAULT_ENV, DEFAULT_ORG, DEFAULT_PIP, EXPORT_MODES, ExportOptions, export_tasks
 from simulhausen.harbor.judge import (
     REWARD_MODES,
     WARN_REWARDS,
     judge_transcript,
-    prepare_judge,
     remove_stale_results,
     unreadable_transcript,
     write_judge_outputs,
 )
 from simulhausen.harbor.paths import AGENT_LOGS_DIR, DEFAULT_TRANSCRIPT, REWARD_FILE, TRANSCRIPT_FILE, VERIFIER_LOGS_DIR
-from simulhausen.harbor.play import play
+from simulhausen.harbor.play import play, play_and_judge
 from simulhausen.harbor.spec import load_scenarios, select_scenario
 from simulhausen.harbor.targets import resolve_target_config
 from simulhausen.harbor.transcript import TranscriptError, read_transcript, remove_play_outputs, write_play_outputs
+from simulhausen.watch import watch_command
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -99,26 +103,37 @@ def _cmd_play(args: argparse.Namespace) -> int:
             spec,
             target,
             model=args.model,
-            on_progress=lambda partial: write_play_outputs(args.out, partial),
+            on_progress=lambda partial: write_play_outputs(args.out, partial, locale=args.locale),
             keep_dialogue_on_cancel=True,
         )
     )
-    write_play_outputs(args.out, transcript)
+    write_play_outputs(args.out, transcript, locale=args.locale)
     _report_play(args.out, transcript)
     # Only a harness failure is a failed agent phase; an agent's own error is graded FAIL (see above).
     return EXIT_UNVERIFIED if transcript.harness_error else EXIT_OK
 
 
 def _finish_judgement(args: argparse.Namespace, judgement: Judgement) -> int:
-    reward = write_judge_outputs(args.out, judgement, args.rewards, args.warn_reward)
+    reward = write_judge_outputs(args.out, judgement, args.rewards, args.warn_reward, locale=args.locale)
     result = judgement.result
+    msg = ReportMessages(args.locale)
     print(f"{result.status.value.upper()} {judgement.spec.id}")
-    if not result.success:
-        print(f"  {result.failure_summary()}")
+    if reason := failure_summary(result):
+        print(f"  {reason}")
     for graded in judgement.criteria:
         print(f"  criterion {graded.number} {graded.verdict.status}: {graded.verdict.criterion}")
+    snapshots = {check.number: check for check in result._snapshot_report.checks} if result._snapshot_report else {}
     for check in judgement.checks:
-        print(f"  check {check.number} {'passed' if check.passed else 'failed'}: {check.label}")
+        if (snapshot := snapshots.get(check.number)) is None:
+            print(f"  check {check.number} {check.status}: {check.label}")
+            continue
+        label = snapshot_title(snapshot, msg)
+        print(
+            "  "
+            + msg("Check {number} ({status}): {label}", number=check.number, status=msg.text(check.status), label=label)
+        )
+        for line in snapshot_details(snapshot, check.passed is True, msg):
+            print(f"    {line}")
     if reward is None:
         print(f"no {REWARD_FILE} written: WARN is not a verdict (--warn-reward zero writes a reward of 0)")
         return EXIT_UNVERIFIED
@@ -137,6 +152,8 @@ def _cmd_judge(args: argparse.Namespace) -> int:
         judgement = unreadable_transcript(spec, str(exc))
     else:
         judgement = asyncio.run(judge_transcript(spec, transcript, model=args.model))
+        if args.trial_recording:
+            judgement.result.target_calls_replayed = False
     return _finish_judgement(args, judgement)
 
 
@@ -147,15 +164,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     spec = _load(args)
     spec.require_gradable()
     target = resolve_target_config(spec, target_json=args.target_json, target_file=args.target_file)
-    judge = prepare_judge(spec, args.model)
 
-    async def play_and_judge() -> Judgement:
-        transcript = await play(spec, target, model=args.model, keep_dialogue_on_cancel=True)
-        write_play_outputs(args.out, transcript)
+    def played(transcript: Transcript) -> None:
+        write_play_outputs(args.out, transcript, locale=args.locale)
         _report_play(args.out, transcript)
-        return await judge_transcript(spec, transcript, judge=judge)
 
-    return _finish_judgement(args, asyncio.run(play_and_judge()))
+    judgement = asyncio.run(
+        play_and_judge(
+            spec,
+            target,
+            model=args.model,
+            on_progress=lambda partial: write_play_outputs(args.out, partial, locale=args.locale),
+            on_played=played,
+            keep_dialogue_on_cancel=True,
+        )
+    )
+    return _finish_judgement(args, judgement)
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -194,21 +218,45 @@ _HARBOR_AGENTS: Final = {
 
 def _cmd_report_diff(args: argparse.Namespace) -> int:
     try:
+        max_bytes = comment_max_bytes(args.comment_max_bytes, locale=args.locale)
         diff = diff_reports(load_report(args.base), load_report(args.head), tolerance=args.tolerance)
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
     outputs = (
-        (args.md, diff.to_markdown),
+        (args.md, lambda: diff.to_markdown(locale=args.locale)),
+        (args.comment, lambda: diff.to_comment(locale=args.locale, max_bytes=max_bytes)),
         (args.json, lambda: json.dumps(diff.to_dict(), ensure_ascii=False, indent=2)),
     )
     for path, render in outputs:
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(render(), encoding="utf-8")
-    print(diff.summary())
-    for delta in diff.regressions:
-        print(f"  regressed: {delta.name}: {delta.change}")
+            path.write_text(render(), encoding="utf-8", newline="\n")
+    print(diff.to_text(locale=args.locale))
     return EXIT_REGRESSION if args.fail_on_regression and diff.has_regressions else EXIT_OK
+
+
+def _cmd_report_fit(args: argparse.Namespace) -> int:
+    from simulhausen.report_fit import fit_report, gitlab_artifact_url
+
+    msg = ReportMessages(args.locale)
+    try:
+        body = args.report.read_bytes().decode("utf-8")
+        note = fit_report(
+            body,
+            max_bytes=args.max_bytes,
+            full_report_url=args.full_report_url or gitlab_artifact_url(args.report),
+            locale=args.locale,
+        )
+        if args.output is None:
+            sys.stdout.buffer.write(note.encode("utf-8"))
+        else:
+            if args.output.exists() and args.report.samefile(args.output):
+                raise ConfigError(msg("Choose a comment output different from the full report"))
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_bytes(note.encode("utf-8"))
+    except (ValueError, OSError) as exc:
+        raise ConfigError(str(exc)) from exc
+    return EXIT_OK
 
 
 def _harbor_agent_hint(task_dirs: list[Path]) -> str:
@@ -226,6 +274,12 @@ def _scenario_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario", required=True, type=Path, metavar="PATH", help="scenario file (.toml or .json)")
     parser.add_argument("--id", metavar="ID", help="scenario to use when the file holds several")
     parser.add_argument("--model", metavar="M", help="agno model string for the simulator and the judge")
+    parser.add_argument(
+        "--locale", choices=REPORT_LOCALES, default="en", help="language for the Markdown transcript (default: en)"
+    )
+    parser.add_argument(
+        "--events-dir", type=Path, metavar="DIR", help="live JSONL file directory (default: OUT/events)"
+    )
 
 
 def _target_arguments(parser: argparse.ArgumentParser) -> None:
@@ -250,17 +304,42 @@ def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="simulhausen", description="simulhausen: simulation testing for AI agents.")
     parser.add_argument("--version", action="version", version=f"simulhausen {__version__}")
     commands = parser.add_subparsers(metavar="COMMAND", required=True)
-    report = commands.add_parser("report", help="work with JSON reports", description="Work with --sim-report files.")
+    watch = commands.add_parser("watch", help="follow one attempt's JSONL event stream")
+    watch.add_argument("file", type=Path, metavar="FILE")
+    watch.add_argument("--once", action="store_true", help="show the last recorded state and exit")
+    watch.set_defaults(handler=watch_command)
+    report = commands.add_parser(
+        "report", help="work with simulation reports", description="Compare results or prepare a report for review."
+    )
     report_commands = report.add_subparsers(metavar="COMMAND", required=True)
+    fit = report_commands.add_parser("fit", help="fit an existing detailed Markdown report into a CI comment")
+    fit.add_argument("report", type=Path, help="the full Markdown file generated by --sim-report-md")
+    fit.add_argument("--output", type=Path, help="write the comment here (default: standard output)")
+    fit.add_argument("--max-bytes", type=int, help="UTF-8 byte budget for the complete comment")
+    fit.add_argument("--full-report-url", help="the archived full report URL (detected on GitLab CI)")
+    fit.add_argument("--locale", choices=REPORT_LOCALES, default="en", help="language for the omission notice")
+    fit.set_defaults(handler=_cmd_report_fit)
     diff_parser = report_commands.add_parser(
         "diff",
         help="compare a run with a baseline run",
-        description="Compare two --sim-report JSON files: which scenarios regressed, improved, appeared or went away.",
+        description="Compare two --sim-report JSON files, including outcome and comparison-basis changes.",
     )
     diff_parser.add_argument("base", type=Path, metavar="BASE", help="the report to measure against (e.g. main)")
     diff_parser.add_argument("head", type=Path, metavar="HEAD", help="the report of this run")
-    diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the markdown comparison to PATH")
+    diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the detailed Markdown artifact to PATH")
+    diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short evidence-free CI comment")
+    diff_parser.add_argument(
+        "--comment-max-bytes",
+        metavar="BYTES",
+        help="limit the UTF-8 bytes in the CI comment (default: 900000 on GitLab CI, elsewhere 60000)",
+    )
     diff_parser.add_argument("--json", type=Path, metavar="PATH", help="write the comparison as JSON to PATH")
+    diff_parser.add_argument(
+        "--locale",
+        choices=REPORT_LOCALES,
+        default="en",
+        help="language for human-readable comparison reports (default: en)",
+    )
     diff_parser.add_argument(
         "--tolerance",
         type=float,
@@ -269,7 +348,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="how far a scenario's pass rate (0-1) may move before it counts (default: %(default)s)",
     )
     diff_parser.add_argument(
-        "--fail-on-regression", action="store_true", help=f"exit {EXIT_REGRESSION} when a scenario regressed"
+        "--fail-on-regression",
+        action="store_true",
+        help=f"exit {EXIT_REGRESSION} for a pass-rate decline when no change to the comparison basis is known",
     )
     diff_parser.set_defaults(handler=_cmd_report_diff)
     harbor = commands.add_parser(
@@ -288,6 +369,9 @@ def build_parser() -> argparse.ArgumentParser:
     judge_parser = harbor_commands.add_parser("judge", help="grade a recorded dialogue and write reward.json")
     _scenario_arguments(judge_parser)
     judge_parser.add_argument("--transcript", type=Path, default=Path(DEFAULT_TRANSCRIPT), metavar="PATH")
+    judge_parser.add_argument(
+        "--trial-recording", action="store_true", help="use timings from the play phase of this same Harbor trial"
+    )
     judge_parser.add_argument("--out", type=Path, default=Path(VERIFIER_LOGS_DIR), metavar="DIR")
     _reward_arguments(judge_parser)
     judge_parser.set_defaults(handler=_cmd_judge)
@@ -355,7 +439,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     with _console_logging():
         try:
+            if hasattr(args, "events_dir"):
+                with event_streams(
+                    args.events_dir or args.out / "events",
+                    on_open=lambda path: print(f"Live events: {path}", file=sys.stderr, flush=True),
+                ):
+                    return args.handler(args)
             return args.handler(args)
         except ConfigError as exc:
             print(f"simulhausen: error: {exc}", file=sys.stderr)
             return EXIT_USAGE
+        except _EventFileError as exc:
+            print(f"simulhausen: {exc}", file=sys.stderr)
+            return EXIT_UNVERIFIED

@@ -86,6 +86,75 @@ def test_reports_and_terminal_summary(project: pytest.Pytester) -> None:
     assert "<b>bad scenario</b>" in markdown
 
 
+def test_report_preserves_independent_check_outcomes(pytester: pytest.Pytester) -> None:
+    pytester.makeini(INI)
+    pytester.makepyfile(
+        test_checks="""
+        import pytest
+        import simulhausen as sim
+
+        def wrong_reply(state):
+            assert state.last_agent_message_str() == "denied", "expected the request to be denied"
+
+        async def actual_reply(state):
+            assert state.last_agent_message_str() == "approved"
+
+        def no_duplicate_charge(state):
+            assert not state.has_tool_call("charge_twice")
+            if not state.has_complete_tool_visibility(requests=False):
+                raise sim.MissingEvidence("charge tool execution is not observable")
+
+        def broken_probe(state):
+            raise sim.SimulationHarnessError("ledger probe timed out")
+
+        @pytest.mark.simulation
+        @pytest.mark.parametrize("name,checks", [
+            ("independent", [sim.check("Denies the request", wrong_reply),
+                             sim.check("Returns the observed reply", actual_reply)]),
+            ("missing", [sim.check("Avoids duplicate charges", no_duplicate_charge),
+                         sim.check("Returns the observed reply", actual_reply)]),
+            ("harness", [sim.check("Returns the observed reply", actual_reply),
+                          sim.check("Reads the ledger", broken_probe),
+                          sim.check("Checks the rule", wrong_reply)]),
+            ("blocking", [wrong_reply, sim.check("Returns the observed reply", actual_reply)]),
+        ])
+        async def test_scenario(name, checks):
+            result = await sim.run(
+                name, "Exercise check behavior", [sim.function_adapter(lambda _: "approved")],
+                [sim.user("May I proceed?"), sim.agent(), *checks],
+            )
+            assert result.success, result.failure_summary()
+        """,
+    )
+
+    run = pytester.runpytest_subprocess("--sim-report=checks.json")
+
+    assert run.ret == pytest.ExitCode.TESTS_FAILED
+    run.assert_outcomes(failed=4)
+    payload = json.loads((pytester.path / "checks.json").read_text(encoding="utf-8"))
+    assert (payload["failed"], payload["warned"]) == (2, 2)
+    scenarios = {record["name"]: record for record in payload["scenarios"]}
+    assert {
+        name: (record["status"], record["harness_error"], [(v["criterion"], v["status"]) for v in record["verdicts"]])
+        for name, record in scenarios.items()
+    } == {
+        "independent": ("fail", False, [("Denies the request", "failed"), ("Returns the observed reply", "passed")]),
+        "missing": (
+            "warn",
+            False,
+            [("Avoids duplicate charges", "inconclusive"), ("Returns the observed reply", "passed")],
+        ),
+        "harness": ("warn", True, [("Returns the observed reply", "passed")]),
+        "blocking": ("fail", False, []),
+    }
+    assert "expected the request to be denied" in scenarios["independent"]["verdicts"][0]["reasoning"]
+    assert scenarios["missing"]["verdicts"][0]["reasoning"] == "charge tool execution is not observable"
+    assert scenarios["independent"]["failure_reason"] is None
+    assert scenarios["missing"]["failure_reason"] is None
+    assert "ledger probe timed out" in scenarios["harness"]["failure_reason"]
+    assert scenarios["blocking"]["failure_reason"].startswith("assertion in script: expected the request to be denied")
+
+
 def test_benchmark_mode_turns_failures_into_exit_code_zero(project: pytest.Pytester) -> None:
     result = project.runpytest_subprocess("--sim-benchmark", "--sim-report=sim.json")
 
@@ -93,6 +162,14 @@ def test_benchmark_mode_turns_failures_into_exit_code_zero(project: pytest.Pytes
     result.assert_outcomes(passed=1, failed=1)
     assert "Simulations: 1/2 passed (50%)" in result.stdout.str()
     assert json.loads((project.path / "sim.json").read_text(encoding="utf-8"))["failed"] == 1
+
+
+def test_benchmark_preserves_mixed_suite_failure(project: pytest.Pytester) -> None:
+    project.makepyfile(test_unit="def test_unit(): assert False")
+    result = project.runpytest_subprocess("--sim-benchmark", "--sim-report=out.json")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    result.assert_outcomes(passed=1, failed=2)
+    assert json.loads((project.path / "out.json").read_text())["failed"] == 1
 
 
 def test_benchmark_mode_keeps_other_exit_codes(pytester: pytest.Pytester) -> None:
@@ -154,6 +231,8 @@ def test_options_are_listed_in_help(pytester: pytest.Pytester) -> None:
         [
             "*scenario simulations (simulhausen):*",
             "*--sim-benchmark*",
+            "*--sim-report-comment-max-bytes=BYTES*",
+            "*--sim-locale={en,ru}*",
             "*--sim-report=PATH*",
             "*--sim-report-evidence*",
             "*--sim-report-md=PATH*",
@@ -257,13 +336,13 @@ def test_session_finish_without_results_writes_nothing(pytester: pytest.Pytester
 @pytest.mark.parametrize(
     ("benchmark", "exitstatus", "expected"),
     [
-        (True, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.OK),
+        (True, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.TESTS_FAILED),
         (True, pytest.ExitCode.INTERNAL_ERROR, pytest.ExitCode.INTERNAL_ERROR),
         (True, pytest.ExitCode.NO_TESTS_COLLECTED, pytest.ExitCode.NO_TESTS_COLLECTED),
         (False, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.TESTS_FAILED),
     ],
 )
-def test_session_finish_benchmark_only_masks_failed_tests(
+def test_session_finish_preserves_exit_without_recorded_scenario_failure(
     pytester: pytest.Pytester, benchmark: bool, exitstatus: pytest.ExitCode, expected: pytest.ExitCode
 ) -> None:
     config = _config(pytester, *(["--sim-benchmark"] if benchmark else []))
@@ -329,8 +408,8 @@ def test_terminal_summary_is_silent_on_xdist_workers(
     assert capsys.readouterr().out == ""
 
 
-def test_runtest_protocol_ties_results_to_the_test_and_drops_earlier_attempts() -> None:
-    item = cast(pytest.Item, SimpleNamespace(nodeid="t.py::test_flaky"))
+def test_runtest_protocol_ties_results_to_the_test_and_drops_earlier_attempts(pytester: pytest.Pytester) -> None:
+    item = cast(pytest.Item, SimpleNamespace(nodeid="t.py::test_flaky", config=_config(pytester)))
     _fill(("t.py::test_flaky", _result("first attempt", success=False)), ("t.py::test_other", _result("other")))
 
     wrapper = pytest_runtest_protocol(item, None)
@@ -348,8 +427,8 @@ def test_runtest_protocol_ties_results_to_the_test_and_drops_earlier_attempts() 
     assert collector.records[-1].test_id is None
 
 
-def test_runtest_protocol_clears_the_current_test_when_the_test_raises() -> None:
-    item = cast(pytest.Item, SimpleNamespace(nodeid="t.py::test_x"))
+def test_runtest_protocol_clears_the_current_test_when_the_test_raises(pytester: pytest.Pytester) -> None:
+    item = cast(pytest.Item, SimpleNamespace(nodeid="t.py::test_x", config=_config(pytester)))
 
     wrapper = pytest_runtest_protocol(item, None)
     next(wrapper)
@@ -398,3 +477,254 @@ def test_sim_trials_below_one_is_a_usage_error(pytester: pytest.Pytester) -> Non
 
     with pytest.raises(pytest.UsageError, match="--sim-trials must be at least 1"):
         pytester.parseconfigure("--sim-trials", "0")
+
+
+@pytest.mark.parametrize(("locale", "value", "error"), [("en", "255", "at least 256"), ("ru", "x", "не меньше 256")])
+def test_invalid_comment_budget_is_a_localized_usage_error(
+    pytester: pytest.Pytester, locale: str, value: str, error: str
+) -> None:
+    pytester.makeini(INI)
+
+    with pytest.raises(pytest.UsageError, match=error):
+        pytester.parseconfigure("--sim-locale", locale, "--sim-report-comment-max-bytes", value)
+
+
+def _policy_suite(project: pytest.Pytester) -> None:
+    project.makepyfile(
+        test_scenarios=SCENARIOS.replace("scenario():", "scenario(sim_gate):")
+        .replace("assert result.success, result.failure_summary()", "sim_gate(result)")
+        .replace("assert result.success", "sim_gate(result)")
+    )
+    project.makefile(".toml", gate="fail_below = 0.5\nwarn_below = 1")
+
+
+def test_gate_warn_is_green_and_all_reports_show_the_policy(project: pytest.Pytester) -> None:
+    _policy_suite(project)
+    result = project.runpytest_subprocess(
+        "--sim-gate=gate.toml", "--sim-report=r.json", "--sim-report-md=r.md", "--sim-report-comment=ci/comment.md"
+    )
+    result.assert_outcomes(passed=2)
+    assert result.ret == pytest.ExitCode.OK
+    gate = json.loads((project.path / "r.json").read_text())["gate"]
+    assert (gate["status"], gate["ordinary_passed"], gate["ordinary_verified"], gate["fail_below"]) == (
+        "warn",
+        1,
+        2,
+        0.5,
+    )
+    assert gate["reasons"] == ["Ordinary pass rate below warn_below"]
+    for report in (result.stdout.str(), (project.path / "r.md").read_text()):
+        assert "Suite gate: WARN" in report
+        assert "Ordinary pass rate below warn_below" in report
+        assert "Verification: 2/2" in report
+        assert "trial_pass_rate=1" in report
+    comment = (project.path / "ci/comment.md").read_text()
+    assert "Suite gate: WARN" in comment and "bad scenario" in comment and "pong" not in comment
+    strict = project.runpytest_subprocess()
+    strict.assert_outcomes(passed=1, failed=1)
+    assert strict.ret == pytest.ExitCode.TESTS_FAILED
+
+
+def test_standalone_markdown_compares_reply_times_without_a_ci_comment(project: pytest.Pytester) -> None:
+    project.makepyfile(test_scenarios=SCENARIOS)
+    test = "test_scenarios.py::test_good_scenario"
+    project.runpytest_subprocess(test, "--sim-report=base.json").assert_outcomes(passed=1)
+    project.runpytest_subprocess(test, "--sim-report-baseline=base.json", "--sim-report-md=current.md").assert_outcomes(
+        passed=1
+    )
+    markdown = (project.path / "current.md").read_text()
+    assert "Median target reply latency" in markdown and markdown.count("(n=1)") == 2
+
+
+@pytest.mark.parametrize(("with_export_policy", "parallel"), [(False, False), (True, False), (True, True)])
+def test_pytest_locale_reaches_reports_and_baseline_comment(
+    project: pytest.Pytester, with_export_policy: bool, parallel: bool
+) -> None:
+    _policy_suite(project)
+    baseline = project.path / "base.json"
+    baseline.write_text('{"scenarios": []}', encoding="utf-8")
+    args = [
+        "--sim-locale=ru",
+        "--sim-gate=gate.toml",
+        "--sim-report=r.json",
+        "--sim-report-md=r.md",
+        "--sim-report-comment=comment.md",
+        "--sim-report-comment-max-bytes=1100",
+        f"--sim-report-baseline={baseline}",
+    ]
+    if parallel:
+        pytest.importorskip("xdist")
+        args += ["-n", "2"]
+    if with_export_policy:
+        policy = project.path / "export.toml"
+        policy.write_text('[evidence_export]\nomit_sections = ["dialogue"]\n', encoding="utf-8")
+        args.append(f"--sim-export-policy={policy}")
+
+    result = project.runpytest_subprocess(*args)
+
+    assert result.ret == pytest.ExitCode.OK
+    result.assert_outcomes(passed=2)
+    terminal = result.stdout.str()
+    assert "Проверка набора: WARN" in terminal
+    assert "Симуляции: успешно 1/2 (50%)" in terminal
+    markdown = (project.path / "r.md").read_text(encoding="utf-8")
+    assert "Обзор сценариев" in markdown
+    assert "Доля успешных обычных сценариев ниже warn_below" in markdown
+    comment_data = (project.path / "comment.md").read_bytes()
+    assert len(comment_data) <= 1100
+    comment = comment_data.decode("utf-8")
+    assert "### Сравнение с базовым запуском" in comment  # noqa: RUF001
+    assert "Новые" in comment
+    assert "pong" not in comment
+    assert ("<code>bad scenario</code>" not in comment) == with_export_policy
+    payload = json.loads((project.path / "r.json").read_text(encoding="utf-8"))
+    assert payload["gate"]["status"] == "warn"
+    assert payload["gate"]["reasons"] == ["Ordinary pass rate below warn_below"]
+    assert [row["status"] for row in payload["scenarios"]] == ["fail", "pass"]
+
+
+def test_gate_keeps_an_independent_assertion_on_the_same_failed_scenario(project: pytest.Pytester) -> None:
+    _policy_suite(project)
+    path = project.path / "test_scenarios.py"
+    path.write_text(path.read_text().rstrip() + "\n    assert False, 'independent failure'\n")
+    result = project.runpytest_subprocess("--sim-gate=gate.toml", "--sim-report=r.json")
+    result.assert_outcomes(passed=1, failed=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    gate = json.loads((project.path / "r.json").read_text())["gate"]
+    assert (gate["status"], gate["pytest_exit_code_before_gate"]) == ("warn", 1)
+    assert "Pytest exit code before gate: 1" in result.stdout.str()
+
+
+def test_gate_tracks_skipped_deselected_and_deleted_expected_cases(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        test_suite="""
+        import pytest
+        @pytest.mark.simulation
+        @pytest.mark.skip(reason="unavailable")
+        def test_skipped(): pass
+        def test_plain(): pass
+        def test_deselected(): pass
+    """
+    )
+    pytester.makefile(
+        ".toml",
+        gate="""
+        [[scenario]]
+        test_id = "test_suite.py::test_deselected"
+        name = "refund"
+        critical = true
+        [[scenario]]
+        test_id = "test_suite.py::test_deleted"
+        name = "other refund"
+        critical = true
+    """,
+    )
+    result = pytester.runpytest_subprocess("--sim-gate=gate.toml", "-k", "not deselected", "--sim-report=r.json")
+    result.assert_outcomes(passed=1, skipped=1, deselected=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    gate = json.loads((pytester.path / "r.json").read_text())["gate"]
+    assert (gate["verified"], gate["total"], gate["status"]) == (0, 3, "fail")
+    assert [case["name"] for case in gate["cases"]] == ["other refund", "refund", None]
+
+
+def test_gate_empty_selection_preserves_pytest_status_and_discovery(pytester: pytest.Pytester) -> None:
+    pytester.makefile(".toml", gate="# policy")
+    empty = pytester.runpytest_subprocess("--sim-gate=gate.toml", "--sim-report=r.json")
+    assert empty.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    assert json.loads((pytester.path / "r.json").read_text())["gate"]["status"] == "fail"
+    pytester.makepyfile(test_unit="def test_one(): pass")
+    discovery = pytester.runpytest_subprocess("--sim-gate=gate.toml", "--collect-only")
+    assert discovery.ret == pytest.ExitCode.OK
+
+
+def test_gate_rejects_conflicting_options_and_bad_policy(pytester: pytest.Pytester) -> None:
+    pytester.makefile(".toml", gate="fail_below = 2")
+    for args in (["--sim-gate=gate.toml", "--sim-benchmark"], ["--sim-gate=gate.toml"], ["--sim-gate=missing.toml"]):
+        result = pytester.runpytest_subprocess(*args)
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+        assert "--sim-gate" in result.stderr.str()
+
+
+def test_gate_forwards_xdist_selection_and_artifact_location(pytester: pytest.Pytester) -> None:
+    pytester.makefile(".toml", gate="min_verification = 1")
+    worker = _config(pytester, "--sim-gate=gate.toml")
+    output = _as_xdist_worker(worker)
+    from simulhausen.pytest_plugin import pytest_collection_finish
+
+    item = SimpleNamespace(nodeid="t.py::test_skipped", get_closest_marker=lambda name: True)
+    pytest_collection_finish(cast(pytest.Session, SimpleNamespace(config=worker, items=[item])))
+    result = _result("artifact")
+    result.attempt_id, result.artifact_dir = "abc", "/work/abc"
+    _fill(("t.py::test_run", result))
+    pytest_sessionfinish(_session(worker), 0)
+    collector.clear()
+    controller = pytester.parseconfigure("--sim-gate=gate.toml", "--sim-report=r.json")
+    pytest_testnodedown(SimpleNamespace(config=controller, workeroutput=output), None)
+    session = _session(controller)
+    pytest_sessionfinish(session, 0)
+    assert session.exitstatus == pytest.ExitCode.TESTS_FAILED
+    payload = json.loads((pytester.path / "r.json").read_text())
+    assert payload["gate"]["reasons"] == ["Verification coverage below min_verification"]
+    assert (payload["gate"]["total"], payload["gate"]["verified"]) == (2, 1)
+    assert (payload["scenarios"][0]["attempt_id"], payload["scenarios"][0]["artifact_dir"]) == ("abc", "/work/abc")
+
+
+def test_gate_outage_is_unverified_and_does_not_count_as_product_failure(project: pytest.Pytester) -> None:
+    _policy_suite(project)
+    project.makepyfile(
+        test_outage="""
+        from types import SimpleNamespace
+
+        import pytest
+        from agno.run.base import RunStatus
+
+        import simulhausen as sim
+        from simulhausen import agents
+
+        class OfflineJudgeBackend:
+            def __init__(self, **kwargs):
+                pass
+
+            async def arun(self, prompt):
+                return SimpleNamespace(content="judge unavailable", status=RunStatus.error)
+
+        @pytest.mark.asyncio
+        async def test_unavailable(sim_gate, monkeypatch):
+            monkeypatch.setattr(agents, "Agent", OfflineJudgeBackend)
+            target = sim.function_adapter(lambda turn: "hello")
+            judge = sim.JudgeAgent(model=object(), criteria=["The reply acknowledges the greeting"])
+            script = [sim.user("Hi"), sim.agent(), sim.judge()]
+            sim_gate(await sim.run_trials("offline", "", [target, judge], script, trials=3))
+    """
+    )
+    result = project.runpytest_subprocess("--sim-gate=gate.toml", "--sim-report=r.json")
+    result.assert_outcomes(passed=3)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    payload = json.loads((project.path / "r.json").read_text())
+    gate = payload["gate"]
+    assert (gate["status"], gate["verified"], gate["total"], gate["ordinary_verified"]) == ("fail", 2, 3, 2)
+    assert gate["reasons"] == ["Verification coverage below min_verification"]
+    offline = next(case for case in gate["cases"] if case["name"] == "offline")
+    assert (offline["status"], offline["warned"], offline["failed"]) == ("unverified", 3, 0)
+    attempts = [attempt for attempt in payload["scenarios"] if attempt["name"] == "offline"]
+    assert len(attempts) == 3
+    assert all(attempt["harness_error"] and "judge unavailable" in attempt["failure_reason"] for attempt in attempts)
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_gate_records_a_distinct_stream_for_each_attempt(project: pytest.Pytester, parallel: bool) -> None:
+    if parallel:
+        pytest.importorskip("xdist")
+    _policy_suite(project)
+    args = ["-n", "2"] if parallel else ["-s"]
+    result = project.runpytest_subprocess(*args, "--sim-events=events", "--sim-gate=gate.toml", "--sim-report=r.json")
+    assert result.ret == pytest.ExitCode.OK
+    payload = json.loads((project.path / "r.json").read_text())
+    assert payload["gate"]["status"] == "warn"
+    paths = sorted((project.path / "events").glob("*.jsonl"))
+    assert len(paths) == 2
+    assert {json.loads(path.read_text().splitlines()[0])["attempt_id"] for path in paths} == {
+        record["attempt_id"] for record in payload["scenarios"]
+    }
+    if not parallel:
+        assert all(f"Simulation events: events/{path.name}" in result.stdout.str() for path in paths)

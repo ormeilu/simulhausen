@@ -1,12 +1,14 @@
 import json
 import re
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from agno.models.message import MessageReferences
 from agno.models.response import ToolExecution
 
 import simulhausen as sim
+from simulhausen.policy import CaseRule, GatePolicy, evaluate
 from simulhausen.reporting import (
     FAILURE_REASON_LIMIT,
     REPORT_MARKER,
@@ -20,6 +22,7 @@ from simulhausen.reporting import (
     serialize_records,
     status_emoji,
     summarize,
+    to_comment,
     to_json,
     to_markdown,
 )
@@ -272,7 +275,7 @@ def test_markdown_failure_block_keeps_a_short_reason_intact() -> None:
 def test_markdown_escapes_names_and_pipes() -> None:
     md = to_markdown(_records(_result("a | <b> & c")))
 
-    assert "| a \\| <b> & c |" in md
+    assert "| a \\| &lt;b&gt; &amp; c |" in md
     assert "<b>a | &lt;b&gt; &amp; c</b>" in md
 
 
@@ -552,6 +555,67 @@ def test_render_console_keeps_square_brackets_in_user_text(
     assert "mentions [search] results" in out
 
 
+def test_russian_reports_translate_labels_and_keep_user_content(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COLUMNS", "400")
+    sim.configure(user_name="QA user", agent_name="Agent Under Test")
+    result = _result(
+        "Scenario | <customer>",
+        success=False,
+        failure_reason="No response [from target]",
+        reasoning="Judge summary from the model",
+        verdicts=[_verdict("failed", "Must greet User")],
+    )
+    result.attempt_id = "attempt-id"
+    records = _records(result)
+    gate = evaluate(
+        GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name=result.name, critical=True)]), records
+    )
+    machine_json = to_json(records, gate=gate)
+
+    markdown = to_markdown(records, gate=gate, locale="ru")
+    assert markdown.startswith(REPORT_MARKER + "\n## Проверка набора: FAIL")
+    assert "📋 <b>Обзор сценариев</b>" in markdown
+    assert "### 📊 Итоги" in markdown
+    assert "<b>Scenario | &lt;customer&gt;</b>" in markdown
+    assert "Критический сценарий test_file.py::test_0 / Scenario \\| &lt;customer&gt;: сбой продукта" in markdown
+    assert "No response [from target]" in markdown
+    assert "Must greet User" in markdown
+    assert "**Вывод судьи:** _Judge summary from the model_" in markdown
+    assert "QA user: hi\nAgent Under Test: hello" in markdown
+
+    comment = to_comment(records, gate=gate, locale="ru")
+    assert "Попытки: 0 PASS, 1 FAIL, 0 WARN." in comment
+    assert "Критический сбой продукта" in comment
+    assert "(попытка <code>attempt-id</code>)" in comment
+    assert "Must greet User" not in comment
+    assert "No response [from target]" not in comment
+
+    render_console(records, gate=gate, locale="ru")
+    terminal = capsys.readouterr().out
+    assert "Симуляции: успешно 0/1 (0%)" in terminal
+    assert "Критерии и оценки судьи" in terminal
+    assert "Итоги: доля успешных" in terminal
+    assert "No response [from target]" in terminal
+    assert to_markdown(records, gate=gate) == to_markdown(records, gate=gate, locale="en")
+    assert to_json(records, gate=gate) == machine_json
+
+
+def test_russian_reports_preserve_custom_gate_messages_that_match_catalog_keys() -> None:
+    records = _records(_result(success=False))
+    gate = evaluate(GatePolicy(), records)
+    [case] = gate.cases
+    gate = replace(gate, reasons=["Summary"], cases=[replace(case, reason="Unknown provenance")])
+
+    markdown = to_markdown(records, gate=gate, locale="ru")
+    assert "- Summary\n" in markdown
+    assert "(Unknown provenance)" in markdown
+    comment = to_comment(records, gate=gate, locale="ru")
+    assert "\nSummary\n" in comment
+    assert "- Unknown provenance:" in comment
+
+
 # -- usage and trials ---------------------------------------------------------
 
 
@@ -601,6 +665,11 @@ def test_markdown_shows_usage_trials_and_reliability() -> None:
     assert "| steady | 2 | 2 | 0 | 0 | 100% | 1.00 |" in text
     assert "| shaky | 1 | 0 | 0 | 1 | - | - |" in text
     assert "| Agent usage | 1,249 tokens (1,010 in / 239 out), 3 model request(s), $0.0123 |" in text
+    russian = to_markdown(_trial_records(), locale="ru")
+    assert "1\u202f249 ток. (вход: 1\u202f010 / выход: 239)" in russian
+    assert "$0,0123" in russian
+    assert "| flaky 🎲 | 3 | 2 | 1 | 0 | 67% | 0,00 |" in russian
+    assert "2,5 с" in russian  # noqa: RUF001
     assert "| Reliability | 3 scenario(s) played in trials, 1 flaky |" in text
 
 
@@ -657,3 +726,93 @@ def test_json_carries_usage_trials_and_reliability_through_the_round_trip() -> N
     assert [(r.result.trial, r.result.trials, r.result.usage) for r in restored] == [
         (r.result.trial, r.result.trials, r.result.usage) for r in records
     ]
+
+
+@pytest.mark.parametrize("with_gate", [False, True])
+def test_comment_has_bounded_cases_and_excludes_private_evidence(
+    monkeypatch: pytest.MonkeyPatch, with_gate: bool
+) -> None:
+    monkeypatch.setenv("CI_JOB_URL", "https://ci.example/job/123")
+    secret = "PRIVATE_PAYLOAD"
+    result = _result(success=False, reasoning=secret, failure_reason=secret, verdicts=[_verdict("failed", secret)])
+    result.messages = [{"role": "user", "content": secret}]
+    result.description = secret
+    result.tool_calls = [secret]
+    result.judge_calls = [replace(_judge_call(), additional_context=secret)]
+    result.artifact_dir = f"/private/{secret}"
+    records = [
+        ScenarioRecord(
+            replace(result, name=f"<case{i}>" + "x" * 800, attempt_id=f"attempt-{i}"), f"t.py::test_a[{secret}{i}]"
+        )
+        for i in range(80)
+    ]
+    text = to_comment(records, gate=evaluate(GatePolicy(), records) if with_gate else None)
+    assert text.startswith(REPORT_MARKER)
+    assert ("## Suite gate: FAIL" if with_gate else "## Simulation results") in text
+    assert "Attempts: 0 PASS, 80 FAIL, 0 WARN." in text
+    assert "75 additional cases" in text
+    assert "CI job: https://ci.example/job/123" in text
+    assert "attempt-0" in text and "&lt;case0&gt;" in text
+    assert secret not in text and "<case0>" not in text
+    assert text.count("(attempt ") == 5 and len(text) < 1800
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_comment_budget_uses_complete_attempt_links_or_identifiers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, locale: str
+) -> None:
+    job_url = "https://ci.example/job/123"
+    monkeypatch.setenv("CI_JOB_URL", job_url)
+    monkeypatch.setenv("CI_PROJECT_DIR", str(tmp_path))
+    result = _result("🧪 <case> [link] @person " + "🚀" * 38, success=False)
+    result.attempt_id = "run-01"
+    records = _records(result)
+    unlinked = to_comment(records, locale=locale)
+    limit = len(unlinked.encode("utf-8"))
+    result.artifact_dir = str(tmp_path / "attempts" / ("space (folder) " + "x" * 90))
+    full = to_comment(records, locale=locale)
+
+    assert len(full.encode("utf-8")) > limit > len(unlinked)
+    assert "space%20%28folder%29%20" in full
+    assert "&#91;link&#93; &#64;person" in unlinked
+    assert job_url in unlinked
+    assert "<code>run-01</code>" in unlinked
+    assert to_comment(records, locale=locale, max_bytes=limit) == unlinked
+
+
+def test_tight_comment_counts_all_omitted_cases() -> None:
+    records = _records(*[_result(("🚀" * 80) + str(i), success=False) for i in range(7)])
+    comment = to_comment(records, max_bytes=256)
+
+    assert len(comment.encode("utf-8")) <= 256
+    assert comment.startswith(REPORT_MARKER + "\n## Simulation results")
+    assert "Attempts: 0 PASS, 7 FAIL, 0 WARN." in comment
+    assert "7 additional cases in the full report" in comment
+    assert "<code>" not in comment
+
+
+def test_tight_comment_prioritizes_critical_cases_over_gate_threshold_details() -> None:
+    result = _result("critical", success=False)
+    result.attempt_id = "attempt-critical"
+    records = _records(result)
+    gate = evaluate(
+        GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name=result.name, critical=True)]), records
+    )
+
+    comment = to_comment(records, gate=gate, max_bytes=256)
+
+    assert len(comment.encode("utf-8")) <= 256
+    assert "Suite gate: FAIL" in comment
+    assert "Critical product failure" in comment
+    assert "attempt-critical" in comment
+
+
+def test_comment_has_more_headroom_in_gitlab_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    long_url = "https://ci.example/run/" + "x" * 60_000
+    monkeypatch.setenv("CI_JOB_URL", long_url)
+    monkeypatch.delenv("GITLAB_CI", raising=False)
+    records = _records(_result("case"))
+
+    assert long_url not in to_comment(records)
+    monkeypatch.setenv("GITLAB_CI", "true")
+    assert long_url in to_comment(records)

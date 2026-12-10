@@ -38,6 +38,31 @@ Version 2.0:
     exit and `marathon_script`. The code is rewritten for agno models,
     schema-bound output and `ScenarioState`.
 
-Apart from the items above, the implementation is independent and copies no
-other upstream code.
 LangWatch Scenario ships no NOTICE file of its own.
+
+The migration fixtures describe the earlier application built with the
+Laravel application skeleton (https://github.com/laravel/laravel). Its
+MIT notice is reproduced in admin-rust/database/schema/LICENSE-LARAVEL.txt.
+
+The project-local Impeccable design skill (.agents/skills/impeccable) is
+distributed by the Impeccable project (https://github.com/pbakaus/impeccable).
+Its upstream license is included in .impeccable/LICENSE.
+
+The project-local rust-best-practices skill comes from Apollo Graph, Inc.
+(https://github.com/apollographql/skills). Its MIT license accompanies the skill.
+The react-best-practices and composition-patterns skills come from Vercel
+Engineering (https://github.com/vercel-labs/agent-skills). Both declare the MIT
+license. See docs/development/LICENSE-vercel-skills.txt.
+
+The theme selector and project navigation follow the behavior of Rolter’s
+Segmented and NavSidebar controls (rolter-ai/rolter, ui/src/components/ui/).
+Rolter is distributed under the Apache License, Version 2.0.
+
+The Rust administration application under admin-rust/ is based on Laravel's
+Flux React starter (https://github.com/laravel/laravel-rust-flux-react),
+commit 83ece10746326977b546ec6a5320dcc3fac4e960. Its MIT license and
+copyright notice are reproduced in admin-rust/LICENSE.md.
+
+The administration UI bundles Geist and Geist Mono by the Geist Project
+Authors under the SIL Open Font License 1.1. The font notices and license
+terms are included in admin-rust/public/licenses/.

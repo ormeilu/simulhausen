@@ -7,15 +7,19 @@ import inspect
 import logging
 import time
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from simulhausen._cache import cached_acall, caching_context, scenario_context
 from simulhausen.agents import JudgeAgent, UserSimulatorAgent, UserTurn
 from simulhausen.config import check_cache_key, get_config
-from simulhausen.exceptions import SimulationHarnessError
+from simulhausen.events import _attempt, _attempt_id, _set_verdict, _span
+from simulhausen.exceptions import MissingEvidence, SimulationHarnessError
 from simulhausen.reporting import collector
 from simulhausen.script import (
+    AddressedStep,
     AgentStep,
+    CheckStep,
     FailStep,
     JudgeStep,
     MessageStep,
@@ -28,18 +32,21 @@ from simulhausen.types import (
     AgentAdapter,
     AgentInput,
     AgentTurn,
+    CriterionVerdict,
     JudgeCall,
     ScenarioResult,
     ScenarioState,
+    TargetCallTiming,
     TrialsResult,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from pathlib import Path
 
     from simulhausen.agents import JudgeVerdict
     from simulhausen.script import ScriptStep, StateCallback
-    from simulhausen.types import CriterionVerdict, JudgeScore
+    from simulhausen.types import CriterionStatus, JudgeScore, Message
 
 __all__ = ["run", "run_trials"]
 
@@ -55,6 +62,15 @@ async def _call(callback: StateCallback | None, state: ScenarioState) -> object:
     return outcome
 
 
+@dataclass(frozen=True)
+class _StepGroup:
+    """One Harbor source step can expand into several runner operations and bookkeeping callbacks."""
+
+    name: str
+    index: int
+    steps: list[ScriptStep]
+
+
 class _Simulation:
     """One scenario run: the participants and the dialogue state."""
 
@@ -68,6 +84,7 @@ class _Simulation:
         min_turns: int,
         verbose: bool,
         debug: bool,
+        participants: Mapping[str, AgentAdapter | UserSimulatorAgent] | None = None,
     ) -> None:
         adapters = [a for a in agents if isinstance(a, AgentAdapter)]
         if len(adapters) != 1:
@@ -76,16 +93,18 @@ class _Simulation:
         provided_simulator = next((a for a in agents if isinstance(a, UserSimulatorAgent)), None)
         self.simulator_provided = provided_simulator is not None
         self.simulator = provided_simulator or UserSimulatorAgent()
+        self.participants = {**(participants or {}), "user": self.simulator, "agent": self.adapter}
         self.judge = next((a for a in agents if isinstance(a, JudgeAgent)), None)
         self.max_turns = max_turns
         self.min_turns = min_turns
         self.verbose = verbose
         self.debug = debug
-        self.state = ScenarioState(thread_id=str(uuid.uuid4()), name=name, description=description)
+        self.state = ScenarioState(thread_id=_attempt_id() or str(uuid.uuid4()), name=name, description=description)
         # Checkpoint verdicts accumulate; the final verdict is replaced each time
         # the judge rules on its own criteria, so it always reflects one dialogue.
         self.checkpoint_verdicts: list[CriterionVerdict] = []
         self.final_verdicts: list[CriterionVerdict] = []
+        self.check_verdicts: dict[str, CriterionVerdict] = {}
         self.judge_score: JudgeScore | None = None
         self.reasoning: str | None = None
         # Set by succeed()/fail() and by a failed checkpoint: the scenario is over.
@@ -106,7 +125,7 @@ class _Simulation:
 
     @property
     def verdicts(self) -> list[CriterionVerdict]:
-        return self.checkpoint_verdicts + self.final_verdicts
+        return [*self.checkpoint_verdicts, *self.final_verdicts, *self.check_verdicts.values()]
 
     # -- single steps -----------------------------------------------------
 
@@ -127,6 +146,8 @@ class _Simulation:
         agent: UserSimulatorAgent | JudgeAgent,
         method: str,
         call: Callable[[], Awaitable[T]],
+        *,
+        perspective: ScenarioState | None = None,
         **arguments: object,
     ) -> T:
         """Run a call to a helper agent; with a cache key set, replay a stored answer instead.
@@ -135,14 +156,23 @@ class _Simulation:
         dialogue so far. Agents with ``cacheable = False`` (a stateful simulator, say) are
         always called.
         """
+
+        async def observed() -> T:
+            kind = "judge" if isinstance(agent, JudgeAgent) else "simulator"
+            with _span(kind, method, turn=self.state.current_turn):
+                return await call()
+
         started = time.perf_counter()
         try:
             context = caching_context()
             if context is None or not agent.cacheable:
-                return await call()
+                return await observed()
             identity = f"{type(agent).__module__}.{type(agent).__qualname__}.{method}"
             return await cached_acall(
-                context, identity, {"agent": agent.cache_fingerprint(), "state": self.state, **arguments}, call
+                context,
+                identity,
+                {"agent": agent.cache_fingerprint(), "state": perspective or self.state, **arguments},
+                observed,
             )
         finally:
             elapsed = time.perf_counter() - started
@@ -175,16 +205,96 @@ class _Simulation:
                 new_messages=list(self.state.messages[self.state._agent_seen :]),
                 scenario_state=self.state,
             )
-            started = time.perf_counter()
-            try:
-                response = await self.adapter.call(agent_input)
-            finally:
-                self.agent_time += time.perf_counter() - started
-            turn = response if isinstance(response, AgentTurn) else AgentTurn(content=str(response or ""))
-        self.state.add_agent_message(turn.content, tools=turn.tools, references=turn.references, usage=turn.usage)
+            turn = await self._target_call(self.adapter, agent_input)
+        self.state.add_agent_message(
+            turn.content,
+            tools=turn.tools,
+            references=turn.references,
+            usage=turn.usage,
+            capabilities=(turn.capabilities or self.adapter.capabilities) if content is None else None,
+        )
         self.state.current_turn += 1
         self.state._agent_seen = len(self.state.messages)
         self._log("agent", turn.content)
+
+    async def _target_call(self, adapter: AgentAdapter, input: AgentInput) -> AgentTurn:
+        with _span("target", input.participant or "call", boundary="adapter", turn=self.state.current_turn):
+            replied = False
+            started = time.perf_counter_ns()
+            try:
+                response = await adapter.call(input)
+                replied = True
+            finally:
+                elapsed_ns = time.perf_counter_ns() - started
+                self.agent_time += elapsed_ns / 1_000_000_000
+                self.state.target_calls.append(
+                    TargetCallTiming(
+                        participant=input.participant or "agent",
+                        elapsed_ns=elapsed_ns,
+                        outcome="reply" if replied else "error",
+                    )
+                )
+        return response if isinstance(response, AgentTurn) else AgentTurn(content=str(response or ""))
+
+    async def addressed(self, step: AddressedStep) -> None:
+        sender = self.participants.get(step.sender)
+        world_event = step.sender == "world" and step.kind == "event" and step.content is not None
+        if (sender is None and not world_event) or step.recipient not in self.participants:
+            raise SimulationHarnessError(f"unregistered message route {step.sender!r} -> {step.recipient!r}")
+        role = "assistant" if isinstance(sender, AgentAdapter) else "user"
+        content = step.content
+        turn = None
+        if content is None:
+            if isinstance(sender, AgentAdapter):
+                turn = await self._addressed_target(step, sender)
+                content = turn.content
+            elif isinstance(sender, UserSimulatorAgent):
+                messages = [m for m in self.state.messages if step.sender in (m.get("sender"), m.get("recipient"))]
+                description = f"You are {step.sender}. Reply to {step.recipient} on the {step.channel} channel."
+                if step.sender == "user":
+                    description = f"{self.state.description}\n{description}"
+                perspective = ScenarioState(self.state.thread_id, self.state.name, description, messages)
+                content = await self._helper_call(
+                    sender,
+                    "next_message",
+                    lambda: sender.next_message(perspective),
+                    perspective=perspective,
+                    sender=step.sender,
+                    recipient=step.recipient,
+                    channel=step.channel,
+                )
+            else:
+                raise SimulationHarnessError(f"{step.sender!r} cannot generate a reply")
+        if turn is not None and isinstance(sender, AgentAdapter):
+            self.state.add_agent_message(
+                content, turn.tools, turn.references, turn.usage, capabilities=turn.capabilities or sender.capabilities
+            )
+            self.state.current_turn += 1
+            self.state._participant_seen[(step.sender, step.channel)] = len(self.state.messages)
+        else:
+            self.state.add_message(role, content)
+        self.state.messages[-1].update(
+            sender=step.sender, recipient=step.recipient, channel=step.channel, kind=step.kind
+        )
+        self._log(step.sender, content)
+
+    async def _addressed_target(self, step: AddressedStep, sender: AgentAdapter) -> AgentTurn:
+        route = step.sender, step.channel
+        seen = self.state._participant_seen.get(route, 0)
+        thread = str(uuid.uuid5(uuid.NAMESPACE_URL, repr((self.state.thread_id, route))))
+        messages: list[Message] = []
+        new: list[Message] = []
+        for index, message in enumerate(self.state.messages):
+            if message.get("channel") != step.channel:
+                continue
+            outbound = message.get("sender") == step.sender
+            if outbound or message.get("recipient") == step.sender:
+                relative: Message = {**message, "role": "assistant" if outbound else "user"}
+                messages.append(relative)
+                if index >= seen:
+                    new.append(relative)
+        perspective = ScenarioState(thread, self.state.name, self.state.description, messages, world=self.state.world)
+        return await self._target_call(sender, AgentInput(thread, messages, new, perspective, *route))
 
     def _require_judge(self) -> JudgeAgent:
         if self.judge is None:
@@ -309,8 +419,6 @@ class _Simulation:
         ``agents`` is dead weight that suggests a model drives the dialogue when
         none does. Silently ignoring it loses scenarios meant to be live.
         """
-        if not self.simulator_provided:
-            return
         if any((isinstance(s, UserStep) and s.content is None) or isinstance(s, ProceedStep) for s in script):
             return
         logger.warning(
@@ -318,6 +426,23 @@ class _Simulation:
             "Drop it from agents, or use user() without text where the model should write the message.",
             self.state.name,
         )
+
+    async def run_check(self, step: CheckStep) -> None:
+        if step.name in self.check_verdicts:
+            raise ValueError(f"Duplicate check name {step.name!r}")
+        status: CriterionStatus
+        try:
+            outcome = await _call(step.assertion, self.state)
+        except AssertionError as exc:
+            status, reasoning = "failed", str(exc) or "Assertion failed."
+        except MissingEvidence as exc:
+            status, reasoning = "inconclusive", str(exc) or "Required evidence is unavailable."
+        else:
+            if outcome is not None:
+                raise TypeError(f"Check {step.name!r} must return None. Use an assertion to require a condition.")
+            status, reasoning = "passed", "Assertion passed."
+        self.check_verdicts[step.name] = CriterionVerdict(criterion=step.name, status=status, reasoning=reasoning)
+        self._log(f"check {status}", f"{step.name} ({reasoning})")
 
     async def run_step(self, step: ScriptStep) -> None:
         match step:
@@ -327,10 +452,14 @@ class _Simulation:
                 await self.agent_turn(content)
             case MessageStep(role=role, content=content):
                 self.state.add_message(role, content)
+            case AddressedStep():
+                await self.addressed(step)
             case JudgeStep(criteria=None, additional_context=context):
                 await self.final_judge(context)
             case JudgeStep(criteria=criteria, additional_context=context) if criteria is not None:
                 await self.checkpoint(criteria, context)
+            case CheckStep():
+                await self.run_check(step)
             case ProceedStep():
                 await self.run_proceed(step)
             case SucceedStep(reasoning=reasoning):
@@ -353,12 +482,22 @@ class _Simulation:
             case _:
                 raise TypeError(f"unknown script step: {step!r}")
 
-    async def run_script(self, script: Sequence[ScriptStep]) -> None:
-        self._warn_if_simulator_unused(script)
-        for step in script:
-            await self.run_step(step)
-            if self.ended:
-                return
+    async def run_script(self, script: Sequence[ScriptStep | _StepGroup]) -> None:
+        if self.simulator_provided:
+            self._warn_if_simulator_unused(
+                [step for item in script for step in (item.steps if isinstance(item, _StepGroup) else [item])]
+            )
+        for index, item in enumerate(script):
+            if isinstance(item, _StepGroup):
+                name, index, steps = item.name, item.index, item.steps
+            else:
+                name = "callback" if callable(item) else type(item).__name__.removesuffix("Step").lower()
+                steps = [item]
+            with _span("step", name, step=index):
+                for step in steps:
+                    await self.run_step(step)
+                    if self.ended:
+                        return
         # A judge with criteria and no final verdict yet, or one that the dialogue
         # has moved past (e.g. proceed() concluded, then more steps ran): judge at the end.
         stale = self.final_judged_at is None or self.final_judged_at < len(self.state.messages)
@@ -369,17 +508,19 @@ class _Simulation:
         self, *, failure_reason: str | None = None, harness_error: bool = False, total_time: float
     ) -> ScenarioResult:
         failure_reason = failure_reason or self.failure_reason
+        verdicts = self.verdicts
         if self.forced_outcome is not None:
-            success = self.forced_outcome and failure_reason is None
+            success = self.forced_outcome and all(v.passed for v in self.check_verdicts.values())
         else:
-            criteria_ok = all(v.passed for v in self.verdicts)
+            criteria_ok = all(v.passed for v in verdicts)
             score_ok = self.judge_score is None or self.judge_score.passed
-            success = failure_reason is None and criteria_ok and score_ok
+            success = criteria_ok and score_ok
         return ScenarioResult(
             name=self.state.name,
+            attempt_id=self.state.thread_id,
             description=self.state.description,
-            success=success,
-            verdicts=self.verdicts,
+            success=success and failure_reason is None,
+            verdicts=verdicts,
             judge_score=self.judge_score,
             messages=list(self.state.messages),
             tool_calls=self.state.tool_call_names(),
@@ -389,6 +530,8 @@ class _Simulation:
             harness_error=harness_error,
             total_time=total_time,
             agent_time=self.agent_time,
+            target_calls=list(self.state.target_calls),
+            target_measurement_id=self.state.thread_id if self.state.target_calls else None,
             judge_time=self.judge_time,
             simulator_time=self.simulator_time,
             judge_calls=list(self.judge_calls),
@@ -407,6 +550,8 @@ async def run(
     verbose: bool | None = None,
     debug: bool | None = None,
     cache_key: str | None = None,
+    events_dir: str | Path | None = None,
+    participants: Mapping[str, AgentAdapter | UserSimulatorAgent] | None = None,
 ) -> ScenarioResult:
     """Play one scenario and return its result; every result also lands in the report collector.
 
@@ -425,28 +570,34 @@ async def run(
     cache for this run: the simulator's and the judge's answers, and every function
     decorated with :func:`simulhausen.cache`, are replayed from disk when the same
     call was seen before. Change the key to start from scratch.
+
+    With ``events_dir``, each attempt writes a private, live JSONL stream there.
     """
-    result, error = await _play(
-        name,
-        description,
-        agents,
-        script,
-        max_turns=max_turns,
-        min_turns=min_turns,
-        verbose=verbose,
-        debug=debug,
-        cache_key=cache_key,
-    )
-    if error is not None:
-        raise error
-    return result
+    with _attempt("run", events_dir):
+        result, error = await _play(
+            name,
+            description,
+            agents,
+            script,
+            max_turns=max_turns,
+            min_turns=min_turns,
+            verbose=verbose,
+            debug=debug,
+            cache_key=cache_key,
+            participants=participants,
+        )
+        _set_verdict(result.status)
+        collector.add(result)
+        if error is not None:
+            raise error
+        return result
 
 
 async def _play(
     name: str,
     description: str,
     agents: Sequence[object],
-    script: Sequence[ScriptStep] | None,
+    script: Sequence[ScriptStep | _StepGroup] | None,
     *,
     max_turns: int | None,
     min_turns: int | None,
@@ -455,6 +606,8 @@ async def _play(
     cache_key: str | None,
     trial: int | None = None,
     trials: int | None = None,
+    on_start: Callable[[ScenarioState], None] | None = None,
+    participants: Mapping[str, AgentAdapter | UserSimulatorAgent] | None = None,
 ) -> tuple[ScenarioResult, Exception | None]:
     """Play one scenario; the result always comes back, next to the error that ended the run early."""
     for label, value in (("max_turns", max_turns), ("min_turns", min_turns)):
@@ -475,17 +628,19 @@ async def _play(
         min_turns=config.min_turns if min_turns is None else min_turns,
         verbose=config.verbose if verbose is None else verbose,
         debug=config.debug if debug is None else debug,
+        participants=participants,
     )
     started = time.perf_counter()
 
     def finish(**kwargs: Any) -> ScenarioResult:
         result = simulation.result(total_time=time.perf_counter() - started, **kwargs)
         result.trial, result.trials = trial, trials
-        collector.add(result)
         return result
 
     try:
         with scenario_context(name, description, effective_key):
+            if on_start is not None:
+                on_start(simulation.state)
             await simulation.run_script(script if script is not None else [proceed()])
     except AssertionError as exc:
         return finish(failure_reason=f"assertion in script: {exc}"), exc
@@ -516,6 +671,7 @@ async def run_trials(
     verbose: bool | None = None,
     debug: bool | None = None,
     cache_key: str | None = None,
+    events_dir: str | Path | None = None,
 ) -> TrialsResult:
     """Play the same scenario ``trials`` times and report how reliably it passes.
 
@@ -545,6 +701,7 @@ async def run_trials(
     here. ``concurrency`` runs that many trials at a time; keep it at 1 when the
     agent or its clients are process-wide singletons. With a cache key each
     trial gets its own entries, so a rerun replays every trial as it went.
+    With ``events_dir``, each trial writes its own live event stream.
     """
     config = get_config()
     count = config.trials if trials is None else trials
@@ -558,21 +715,25 @@ async def run_trials(
 
     async def one(trial: int) -> tuple[ScenarioResult, Exception | None]:
         async with gate:
-            trial_agents = cast("Sequence[object]", agents() if callable(agents) else agents)
-            trial_script = cast("Sequence[ScriptStep] | None", script(trial_agents) if callable(script) else script)
-            return await _play(
-                name,
-                description,
-                trial_agents,
-                trial_script,
-                max_turns=max_turns,
-                min_turns=min_turns,
-                verbose=verbose,
-                debug=debug,
-                cache_key=cache_key,
-                trial=trial,
-                trials=count,
-            )
+            with _attempt("run", events_dir, trial=trial):
+                trial_agents = cast("Sequence[object]", agents() if callable(agents) else agents)
+                trial_script = cast("Sequence[ScriptStep] | None", script(trial_agents) if callable(script) else script)
+                result, error = await _play(
+                    name,
+                    description,
+                    trial_agents,
+                    trial_script,
+                    max_turns=max_turns,
+                    min_turns=min_turns,
+                    verbose=verbose,
+                    debug=debug,
+                    cache_key=cache_key,
+                    trial=trial,
+                    trials=count,
+                )
+                _set_verdict(result.status)
+                collector.add(result)
+                return result, error
 
     played = await asyncio.gather(*(one(trial) for trial in range(1, count + 1)))
     return TrialsResult(

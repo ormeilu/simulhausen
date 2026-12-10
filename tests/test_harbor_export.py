@@ -108,7 +108,9 @@ def test_agent_mode_renders_a_complete_task(scenario_file: Path, tmp_path: Path)
     assert script.startswith("#!/bin/bash\n")
     assert "set -e" not in script.replace("No `set -e`", "")
     assert "mkdir -p /logs/verifier\n" in script
-    assert script.endswith("simulhausen harbor judge --scenario /tests/scenario.json --out /logs/verifier\n")
+    assert script.endswith(
+        "simulhausen harbor judge --trial-recording --scenario /tests/scenario.json --out /logs/verifier\n"
+    )
 
 
 def test_a_git_requirement_gets_git_in_the_image(scenario_file: Path, tmp_path: Path) -> None:

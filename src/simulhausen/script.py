@@ -1,4 +1,4 @@
-"""Script steps: ``user()``, ``agent()``, ``judge()``, ``message()``, ``proceed()``,
+"""Script steps: ``user()``, ``agent()``, ``judge()``, ``check()``, ``message()``, ``proceed()``,
 ``succeed()``, ``fail()``, plus plain callables used as assertions.
 
 A callable step receives the :class:`~simulhausen.types.ScenarioState` and may
@@ -16,10 +16,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from typing import Literal
+
     from simulhausen.types import Role, ScenarioState
 
 __all__ = [
     "AgentStep",
+    "CheckStep",
     "FailStep",
     "JudgeStep",
     "MessageStep",
@@ -29,10 +32,13 @@ __all__ = [
     "SucceedStep",
     "UserStep",
     "agent",
+    "check",
     "fail",
     "judge",
     "message",
     "proceed",
+    "reply",
+    "send",
     "succeed",
     "user",
 ]
@@ -64,6 +70,17 @@ class MessageStep:
 
 
 @dataclass(frozen=True)
+class AddressedStep:
+    """Deliver fixed content or ask the named sender for its next reply."""
+
+    sender: str
+    recipient: str
+    channel: str
+    content: str | None = None
+    kind: Literal["message", "event"] = "message"
+
+
+@dataclass(frozen=True)
 class JudgeStep:
     """Ask the judge for a verdict.
 
@@ -76,6 +93,18 @@ class JudgeStep:
 
     criteria: tuple[str, ...] | None = None
     additional_context: str | None = None
+
+
+@dataclass(frozen=True)
+class CheckStep:
+    """Record an independent assertion verdict at this point in the script."""
+
+    name: str
+    assertion: Callable[[ScenarioState], Awaitable[None] | None]
+
+    def __post_init__(self) -> None:
+        if not self.name.strip():
+            raise ValueError("check() requires a non-blank name")
 
 
 @dataclass(frozen=True)
@@ -105,7 +134,9 @@ type ScriptStep = (
     UserStep
     | AgentStep
     | MessageStep
+    | AddressedStep
     | JudgeStep
+    | CheckStep
     | ProceedStep
     | SucceedStep
     | FailStep
@@ -128,6 +159,18 @@ def message(role: Role, content: str) -> MessageStep:
     return MessageStep(role=role, content=content)
 
 
+def send(
+    sender: str, recipient: str, content: str, *, channel: str = "chat", kind: Literal["message", "event"] = "message"
+) -> AddressedStep:
+    """Send fixed content from one participant to another, or deliver an event."""
+    return AddressedStep(sender, recipient, channel, content, kind)
+
+
+def reply(sender: str, recipient: str, *, channel: str = "chat") -> AddressedStep:
+    """Ask the named participant for a reply on this channel."""
+    return AddressedStep(sender, recipient, channel)
+
+
 def judge(criteria: list[str] | None = None, *, additional_context: str | None = None) -> JudgeStep:
     """Judge verdict: the judge's own criteria (final), or inline ``criteria`` (checkpoint).
 
@@ -137,6 +180,16 @@ def judge(criteria: list[str] | None = None, *, additional_context: str | None =
     if criteria is not None and not criteria:
         raise ValueError("judge(criteria=[]) has nothing to check; pass None to use the judge's own criteria")
     return JudgeStep(criteria=tuple(criteria) if criteria is not None else None, additional_context=additional_context)
+
+
+def check(name: str, assertion: Callable[[ScenarioState], Awaitable[None] | None]) -> CheckStep:
+    """Run a sync or async assertion and record a verdict under a stable, unique name.
+
+    Returning ``None`` passes. ``AssertionError`` fails the check and
+    :class:`~simulhausen.MissingEvidence` makes it inconclusive. Both verdicts
+    allow the script to continue. Other exceptions abort the run as usual.
+    """
+    return CheckStep(name, assertion)
 
 
 def proceed(

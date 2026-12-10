@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from agno.models.response import ToolExecution
 
-from simulhausen import ScenarioState
+from simulhausen import AdapterCapabilities, ScenarioState
 from simulhausen.harbor import ConfigError, ScenarioSpec, load_scenarios
 from simulhausen.harbor.spec import (
     JudgeCheckpointSpec,
@@ -95,7 +95,9 @@ def _state(*replies: str, tools: list[ToolExecution] | None = None) -> ScenarioS
     state = ScenarioState(thread_id="t", name="n", description="d")
     for reply in replies:
         state.add_user_message("question")
-        state.add_agent_message(reply, tools=tools)
+        state.add_agent_message(
+            reply, tools=tools, capabilities=AdapterCapabilities(tool_requests="complete", tool_executions="complete")
+        )
         tools = None
     return state
 
@@ -168,7 +170,7 @@ def test_exported_json_loads_back_into_the_same_scenario(tmp_path: Path) -> None
         ('[[scenarios]]\ndescription = "d"\n', "scenarios[0]: name: Field required"),
         (
             '[[scenarios]]\nname = "a"\ndescription = "d"\n[[scenarios.script]]\nuser = "x"\nagent = true\n',
-            "needs exactly one of user, agent, proceed, judge, check, message, got user, agent",
+            "got user, agent",
         ),
         ('[[scenarios]]\nname = "a"\ndescription = "d"\n[[scenarios.script]]\n', "got none"),
         (
@@ -271,7 +273,7 @@ def test_grading_problems() -> None:
     )
 
     assert nothing.grading_problems() == [
-        "there is nothing to grade: add `criteria`, `checks`, or judge/check steps to the script"
+        "there is nothing to grade: add `criteria`, `checks`, or judge/check/wait_job/wait_condition steps"
     ]
     assert final_without_criteria.grading_problems() == [
         "script[0] is `judge = true` (the final verdict), but there are no `criteria`"
@@ -324,7 +326,7 @@ def test_script_step_properties() -> None:
 # -- checks --------------------------------------------------------------------
 
 
-def test_tool_checks_count_only_clean_executions() -> None:
+def test_positive_tool_checks_require_execution_and_negative_checks_include_failed_calls() -> None:
     state = _state(
         "reply",
         tools=[
@@ -341,7 +343,7 @@ def test_tool_checks_count_only_clean_executions() -> None:
 
     assert called.evaluate(state)
     assert not errored.evaluate(state)
-    assert not_called.evaluate(state)
+    assert not_called.evaluate(state) is False
     assert in_order.evaluate(state)
     assert not wrong_order.evaluate(state)
     assert called.describe() == "tool 'lookup_order' was called"

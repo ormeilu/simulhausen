@@ -1,0 +1,8 @@
+version: "3.8"
+services:
+  admin:
+    environment:
+      AWS_SESSION_TOKEN_FILE: /run/secrets/s3_session_token
+    secrets: [s3_session_token]
+secrets:
+  s3_session_token: { external: true }

@@ -1,0 +1,5 @@
+# Pytest uses examples/pytest.ini as its root for the refund example.
+[[scenario]]
+test_id = "refund-once.toml::refund-once"
+name = "A repeated request refunds one charge"
+critical = true

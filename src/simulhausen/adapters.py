@@ -15,9 +15,10 @@ import uuid
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from agno.models.message import Message as AgnoMessage
+from agno.run.agent import RunOutput
 
 from simulhausen.exceptions import SimulationBackendError
-from simulhausen.types import AgentAdapter, AgentInput, AgentReturnTypes, AgentTurn, Usage
+from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentInput, AgentReturnTypes, AgentTurn, Usage
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -107,17 +108,17 @@ def _collect_tools(response: Any) -> list[Any] | None:
     merging them a team scenario cannot assert ``state.has_tool_call(...)`` on
     a member tool. Agents have no ``member_responses``, so nothing changes there.
     """
-    own = list(getattr(response, "tools", None) or [])
-    members = [
-        tool
-        for member in getattr(response, "member_responses", None) or []
-        for tool in getattr(member, "tools", None) or []
-    ]
-    return (own + members) or None
+    tools = list(getattr(response, "tools", None) or [])
+    for attribute in ("member_responses", "step_executor_runs"):
+        for child in getattr(response, attribute, None) or []:
+            tools.extend(_collect_tools(child) or [])
+    return tools or None
 
 
 class _AgnoAdapter(AgentAdapter):
     """Last user message -> ``target.arun`` -> ``AgentTurn``."""
+
+    capabilities = AdapterCapabilities(tool_requests="partial", tool_executions="partial")
 
     def __init__(
         self,
@@ -176,6 +177,11 @@ class _AgnoAdapter(AgentAdapter):
             tools=_collect_tools(response),
             references=getattr(response, "references", None),
             usage=Usage.of(getattr(response, "metrics", None)),
+            capabilities=(
+                AdapterCapabilities(tool_requests="partial", tool_executions="complete")
+                if isinstance(response, RunOutput) and attempt == 1
+                else None
+            ),
         )
 
 
@@ -220,8 +226,13 @@ def agno_adapter(
 
 
 class _FunctionAdapter(AgentAdapter):
-    def __init__(self, fn: Callable[[AgentInput], AgentReturnTypes | Awaitable[AgentReturnTypes]]) -> None:
+    def __init__(
+        self,
+        fn: Callable[[AgentInput], AgentReturnTypes | Awaitable[AgentReturnTypes]],
+        capabilities: AdapterCapabilities,
+    ) -> None:
         self._fn = fn
+        self.capabilities = capabilities
 
     async def call(self, input: AgentInput) -> AgentReturnTypes:
         result = self._fn(input)
@@ -232,6 +243,8 @@ class _FunctionAdapter(AgentAdapter):
 
 def function_adapter(
     fn: Callable[[AgentInput], AgentReturnTypes | Awaitable[AgentReturnTypes]],
+    *,
+    capabilities: AdapterCapabilities | None = None,
 ) -> AgentAdapter:
     """Adapter around a sync or async function ``AgentInput -> str | AgentTurn``.
 
@@ -239,4 +252,4 @@ def function_adapter(
     ...     return input.last_new_user_message_str()
     >>> adapter = function_adapter(echo)
     """
-    return _FunctionAdapter(fn)
+    return _FunctionAdapter(fn, capabilities or AgentAdapter.capabilities)

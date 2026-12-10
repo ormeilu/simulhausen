@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from agno.models.response import ToolExecution
 
 from simulhausen.http_adapters import _blocks_text, _render_transcript, _to_text, _tool_args
-from simulhausen.types import AgentAdapter, AgentInput, Message, Usage
+from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentInput, Message, Usage
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -187,6 +187,8 @@ class FrameworkAdapter(AgentAdapter):
     :meth:`_is_target`; anything else that is callable is taken for a factory,
     called once and cached.
     """
+
+    capabilities = AdapterCapabilities(tool_requests="partial", tool_executions="partial")
 
     def __init__(
         self,

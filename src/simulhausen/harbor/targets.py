@@ -154,6 +154,7 @@ def build_target(config: Mapping[str, Any]) -> AgentAdapter:
     """
     options = dict(config)
     kind = options.pop("type", None)
+    options.pop("world_factory", None)
     if not isinstance(kind, str) or not kind:
         raise ConfigError(f"a target needs a `type` ({', '.join([*FACTORIES, 'python'])}), got {dict(config)!r}")
     options = _resolve_env(options)

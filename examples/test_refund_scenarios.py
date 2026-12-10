@@ -64,3 +64,18 @@ async def test_missing_order_number_unscripted() -> None:
         min_turns=2,
     )
     assert result.success, result.failure_summary()
+
+
+@pytest.mark.simulation
+async def test_repeated_request_refunds_one_charge() -> None:
+    from pathlib import Path
+
+    from simulhausen.harbor import load_scenarios
+    from simulhausen.harbor.judge import judge_transcript
+    from simulhausen.harbor.play import play
+
+    spec = load_scenarios(Path(__file__).with_name("refund-once.toml"))[0]
+    assert spec.target is not None
+    transcript = await play(spec, {**spec.target, "scripted": False})
+    judgement = await judge_transcript(spec, transcript)
+    assert judgement.result.success, judgement.markdown()

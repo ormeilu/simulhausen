@@ -1,0 +1,65 @@
+name: simulhausen
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: simulhausen
+      POSTGRES_USER: simulhausen
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?use deploy/quickstart or supply DB_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simulhausen -d simulhausen"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+  admin:
+    image: ${SIMULHAUSEN_ADMIN_IMAGE:-simulhausen/admin:rust-0.1.0}
+    build:
+      context: ../admin-rust
+      args:
+        CARGO_BUILD_JOBS: ${SIMULHAUSEN_CARGO_BUILD_JOBS:-2}
+        CARGO_LOW_MEMORY: ${SIMULHAUSEN_CARGO_LOW_MEMORY:-0}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      APP_KEY: ${APP_KEY:?use deploy/quickstart or supply APP_KEY}
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_DATABASE: ${DB_DATABASE:-simulhausen}
+      DB_USERNAME: ${DB_USERNAME:-simulhausen}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_SSLMODE: ${DB_SSLMODE:-prefer}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      SESSION_SECURE_COOKIE: ${SESSION_SECURE_COOKIE:-false}
+      ADMIN_NAME: ${ADMIN_NAME:-Administrator}
+      ADMIN_PROJECT_SLUG: ${ADMIN_PROJECT_SLUG:-demo}
+      ADMIN_PROJECT_NAME: ${ADMIN_PROJECT_NAME:-Demo}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ARTIFACT_DISK: ${ARTIFACT_DISK:-local}
+      ARTIFACT_MAX_BYTES: ${ARTIFACT_MAX_BYTES:-33554432}
+      AWS_ENDPOINT: ${AWS_ENDPOINT:-}
+      AWS_BUCKET: ${AWS_BUCKET:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_USE_PATH_STYLE_ENDPOINT: ${AWS_USE_PATH_STYLE_ENDPOINT:-false}
+      OIDC_TOKEN_AUTH_METHOD: ${OIDC_TOKEN_AUTH_METHOD:-client_secret_basic}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+    volumes:
+      - evidence:/var/www/html/storage/app
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${ADMIN_PORT:-8080}:8080"
+    restart: unless-stopped
+    stop_grace_period: 30s
+volumes:
+  database:
+  evidence:

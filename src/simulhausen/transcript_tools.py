@@ -69,6 +69,10 @@ def message_line(message: Message) -> str:
     ``"\\n".join`` of these lines is exactly ``ScenarioState.transcript()`` with the
     default speaker names, so a lookup shows what the full transcript would have.
     """
+    if "sender" in message:
+        kind = " event" if message.get("kind") == "event" else ""
+        address = f"{message['sender']} -> {message.get('recipient')} ({message.get('channel')}{kind})"
+        return f"{address}: {message['content']}"
     return f"{_SPEAKERS[message['role']]}: {message['content']}"
 
 

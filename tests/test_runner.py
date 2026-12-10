@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -142,6 +143,41 @@ def _verdict_pairs(result: ScenarioResult) -> list[tuple[str, str]]:
 
 def _roles(result: ScenarioResult) -> list[str]:
     return [m["role"] for m in result.messages]
+
+
+async def test_named_check_survives_rejudging_and_success_step() -> None:
+    def reject_reply(state: ScenarioState) -> None:
+        assert state.last_agent_message_str() == "approved", "expected approval"
+
+    result = await play(
+        ReplyAdapter(),
+        FakeJudge(),
+        script=[
+            sim.agent("denied"),
+            sim.judge(),
+            sim.check("Approves the request", reject_reply),
+            sim.judge(),
+            sim.succeed(),
+        ],
+    )
+
+    assert result.status == ScenarioStatus.FAIL
+    assert len(result.judge_calls) == 2
+    assert _verdict_pairs(result) == [("is polite", "passed"), ("Approves the request", "failed")]
+
+
+async def test_named_check_rejects_non_none_results() -> None:
+    with pytest.raises(TypeError, match=r"Returns false.*must return None"):
+        await play(ReplyAdapter(), script=[sim.check("Returns false", lambda _: False)])  # ty: ignore[invalid-argument-type]
+
+
+async def test_named_checks_reject_duplicate_names() -> None:
+    def valid_reply(state: ScenarioState) -> None:
+        assert state.last_agent_message_str() == "approved"
+
+    check = sim.check("Returns approval", valid_reply)
+    with pytest.raises(ValueError, match="Duplicate check name 'Returns approval'"):
+        await play(ReplyAdapter(), script=[sim.agent("approved"), check, check])
 
 
 # -- auto mode and proceed ----------------------------------------------------
@@ -889,7 +925,10 @@ async def test_agent_time_is_counted_even_when_the_adapter_raises() -> None:
     with pytest.raises(RuntimeError):
         await play(Slow(), script=[sim.user("hi"), sim.agent()])
 
-    assert collector.records[0].result.agent_time > 0
+    result = collector.records[0].result
+    assert result.agent_time > 0
+    assert [call.outcome for call in result.target_calls] == ["error"]
+    assert result.target_calls[0].elapsed_ns / 1e9 == result.agent_time
 
 
 @pytest.mark.parametrize(
@@ -1027,6 +1066,35 @@ async def test_timings_are_populated() -> None:
 
     assert result.agent_time >= 0.015
     assert result.total_time >= result.agent_time
+
+
+async def test_target_call_intervals_are_exact_and_exclude_time_between_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = 0
+
+    class TimedTarget(AgentAdapter):
+        async def call(self, input: AgentInput) -> str:
+            nonlocal clock
+            clock += 1_234_567
+            return "OK"
+
+    def pause(state: ScenarioState) -> None:
+        nonlocal clock
+        clock += 987_654_321
+
+    monkeypatch.setattr(time, "perf_counter_ns", lambda: clock)
+    result = await play(
+        TimedTarget(),
+        script=[sim.user("one"), sim.agent(), pause, sim.agent("injected"), sim.user("two"), sim.agent()],
+    )
+    assert [call.elapsed_ns for call in result.target_calls] == [1_234_567, 1_234_567]
+    assert all(call.participant == "agent" and call.outcome == "reply" for call in result.target_calls)
+    assert result.agent_time == pytest.approx(0.002469134)
+    assert result.target_measurement_id == result.attempt_id
+    raw = json.loads(to_json(collector.records))["scenarios"][0]
+    assert raw["target_measurement_id"] == result.attempt_id
+    assert raw["target_calls"][0] == {"participant": "agent", "elapsed_ns": 1_234_567, "outcome": "reply"}
 
 
 async def test_fixed_replies_cost_no_agent_time() -> None:
@@ -1273,9 +1341,12 @@ def _model(model_id: str) -> Model:
 
 
 def _outcome(result: ScenarioResult) -> ScenarioResult:
-    """The result without wall-clock times, which differ between a recorded run and a replay."""
+    """The result without per-attempt IDs and timing, which differ between a recording and its replay."""
     return replace(
         result,
+        attempt_id=None,
+        target_calls=[],
+        target_measurement_id=None,
         total_time=0.0,
         agent_time=0.0,
         judge_time=0.0,

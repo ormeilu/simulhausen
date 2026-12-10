@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 __all__ = [
+    "MissingEvidence",
     "SimulationBackendError",
     "SimulationHarnessError",
     "SimulationStructuredOutputError",
 ]
+
+
+class MissingEvidence(Exception):
+    """A named script check lacks the evidence needed to reach a verdict."""
 
 
 class SimulationHarnessError(RuntimeError):

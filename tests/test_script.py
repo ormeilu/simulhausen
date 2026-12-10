@@ -32,6 +32,11 @@ def test_judge_rejects_empty_criteria() -> None:
         sim.judge([])
 
 
+def test_check_requires_a_non_blank_name() -> None:
+    with pytest.raises(ValueError, match="requires a non-blank name"):
+        sim.check("   ", lambda _: None)
+
+
 def test_proceed_step() -> None:
     def on_turn(state: sim.ScenarioState) -> None: ...
 

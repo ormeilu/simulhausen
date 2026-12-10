@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-04T15:40:00+00:00",
+  "title": "Design System: Simulhausen",
+  "extensions": {
+    "breakpoints": [
+      {
+        "name": "compact navigation",
+        "value": "1024px"
+      },
+      {
+        "name": "navigation drawer",
+        "value": "768px"
+      },
+      {
+        "name": "narrow forms",
+        "value": "560px"
+      }
+    ]
+  },
+  "narrative": {
+    "overview": "Follow a verdict back to its attempt and evidence.",
+    "keyCharacteristics": [
+      "Light and graphite palettes",
+      "Text-labeled verdicts",
+      "Locally served Geist and Geist Mono",
+      "Evidence beside the selected criterion",
+      "Field-level help with examples"
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary action",
+      "kind": "button",
+      "refersTo": "primary",
+      "html": "<button class=\"ds-primary\">Save draft</button>",
+      "css": ".ds-primary { min-height:36px; border-radius:7px; padding:7px 14px; font:600 14px system-ui; color:var(--surface,#202125); background:var(--text,#fafafa); border:1px solid var(--text,#fafafa) } .ds-primary:hover { background:var(--secondary,#d4d4d8) } .ds-primary:focus-visible { outline:2px solid var(--accent,#ff4017); outline-offset:3px }"
+    },
+    {
+      "name": "Secondary action",
+      "kind": "button",
+      "html": "<button class=\"ds-secondary\">Choose file</button>",
+      "css": ".ds-secondary { min-height:36px; border-radius:7px; padding:7px 14px; font:600 14px system-ui; color:var(--text,#fafafa); background:var(--surface,#202125); border:1px solid var(--rule,#363639) } .ds-secondary:focus-visible { outline:2px solid var(--accent,#ff4017); outline-offset:3px }"
+    },
+    {
+      "name": "Scenario identifier",
+      "kind": "input",
+      "refersTo": "field",
+      "html": "<input class=\"ds-field\" aria-label=\"Stable scenario ID\" value=\"refund-once\">",
+      "css": ".ds-field { border:1px solid var(--border-strong,#55555a); border-radius:6px; background:var(--control,#303239); color:var(--text,#fafafa); padding:8px 10px } .ds-field:focus-visible { outline:2px solid var(--accent,#ff4017); outline-offset:3px }"
+    },
+    {
+      "name": "Project navigation",
+      "kind": "nav",
+      "html": "<nav class=\"ds-nav\"><a aria-current=\"page\" href=\"#project\">Demo</a><a href=\"#reviews\">Judge reviews</a></nav>",
+      "css": ".ds-nav { display:grid; gap:4px; background:var(--surface,#202125); font:14px system-ui } .ds-nav a { padding:8px 10px; text-decoration:none; border-radius:6px; color:var(--sub,#a1a1aa) } .ds-nav a:hover,.ds-nav [aria-current] { background:var(--control,#303239); color:var(--text,#fafafa) }"
+    },
+    {
+      "name": "Failed criterion",
+      "kind": "chip",
+      "html": "<span class=\"ds-verdict\"><i></i>Fail</span>",
+      "css": ".ds-verdict { display:inline-flex; align-items:center; gap:7px; font:600 .81rem/1.2 system-ui; color:var(--danger,#ff6f66); text-transform:uppercase } .ds-verdict i { width:7px; height:7px; border-radius:50%; background:currentColor }"
+    }
+  ]
+}

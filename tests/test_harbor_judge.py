@@ -391,6 +391,17 @@ async def test_write_judge_outputs(tmp_path: Path) -> None:
     assert "- ✅ 3. tool 'lookup_order' was called (script[3])" in markdown
     assert "## Dialogue" in markdown
 
+    translated = tmp_path / "ru"
+    assert write_judge_outputs(translated, judgement, "detailed", locale="ru") == reward
+    for name in ("reward.json", "simulhausen-result.json"):
+        assert (translated / name).read_bytes() == (tmp_path / name).read_bytes()
+    russian = (translated / "transcript.md").read_text(encoding="utf-8")
+    assert judgement.markdown(locale="ru").strip() in russian
+    assert "## Результат: FAIL" in russian
+    assert "### Оценка судьи\n\n✅ 9/10, порог 7: -" in russian
+    assert "### Проверки" in russian and "tool 'lookup_order' was called" in russian
+    assert "## Диалог" in russian
+
 
 async def test_a_passing_result_reports_the_judge_summary(tmp_path: Path) -> None:
     spec = _spec(checks=[], script=[s for s in SCRIPT if "check" not in s])

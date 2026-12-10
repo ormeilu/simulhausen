@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+umask 077
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+config=${SIMULHAUSEN_ENV_FILE:-"$here/.env"}
+if [ ! -e "$config" ]; then
+    temporary=$(mktemp "$config.XXXXXXXX")
+    trap 'rm -f "$temporary"' EXIT
+    {
+        printf 'APP_KEY=base64:%s\n' "$(openssl rand -base64 32)"
+        printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+        printf 'ADMIN_EMAIL=admin@example.test\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 20)"
+    } > "$temporary"
+    # Concurrent starts must agree on one key and one database password.
+    ln "$temporary" "$config" || [ -f "$config" ]
+fi
+docker compose --env-file "$config" -f "$here/compose.yaml" up --build --wait --wait-timeout 240 -d
+printf 'Admin is available at %s. First login credentials are in %s.\n' "${APP_URL:-http://localhost:${ADMIN_PORT:-8080}}" "$config"

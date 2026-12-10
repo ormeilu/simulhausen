@@ -1,0 +1,6 @@
+apiVersion: v2
+name: simulhausen
+description: Simulhausen scenario testing administration
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

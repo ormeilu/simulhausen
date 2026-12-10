@@ -19,6 +19,7 @@ from simulhausen import (
     JudgeAgent,
     SimulationBackendError,
     UserSimulatorAgent,
+    WorldRegistry,
     __version__,
     function_adapter,
 )
@@ -68,6 +69,90 @@ def _json(path: Path) -> Any:
 # -- play ----------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("mode", "status", "wait_status", "observed"),
+    [
+        ("ready", "pass", "matched", None),
+        ("pending", "fail", "timed_out", "pending"),
+        ("offline", "warn", "unavailable", "pending"),
+        ("hung", "warn", "unavailable", "pending"),
+    ],
+)
+def test_wait_condition_can_be_regraded_offline(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mode: str,
+    status: str,
+    wait_status: str,
+    observed: str | None,
+) -> None:
+    calls = 0
+    cancelled = False
+
+    async def read_order() -> str | None:
+        nonlocal calls, cancelled
+        calls += 1
+        if calls == 1 or mode == "pending":
+            return "pending"
+        if mode == "offline":
+            raise ConnectionError("read endpoint unavailable")
+        if mode == "hung":
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled = True
+        return None
+
+    monkeypatch.setattr(
+        play_module, "_world_registry", lambda _: WorldRegistry(observations={"order_status": read_order})
+    )
+    condition = {"reader": "order_status", "expected": None, "timeout": 0.1, "poll_interval": 0.001}
+    declaration = {
+        "id": "shipment",
+        "name": "Wait for shipment",
+        "description": "Wait for the order to leave the pending queue.",
+        "target": TARGET,
+        "script": [
+            {"user": "Please check the order."},
+            {"wait_condition": condition},
+            {"user": "Thank you."},
+        ],
+    }
+    spec = ScenarioSpec.model_validate(declaration)
+    assert spec.for_agent_phase().to_json_dict()["script"][1]["wait_condition"] == condition
+    path = write_scenarios(tmp_path / "scenarios.json", declaration)
+    source = tmp_path / "agent"
+    verifier = tmp_path / "verifier"
+    expected_exit = EXIT_UNVERIFIED if status == "warn" else EXIT_OK
+    assert main(["harbor", "play", "--scenario", str(path), "--out", str(source)]) == expected_exit
+    assert cancelled == (mode == "hung")
+    transcript = source / "transcript.json"
+    saved = _json(transcript)
+    assert len(saved["messages"]) == (2 if mode == "ready" else 1)
+    [wait] = saved["condition_waits"]
+    assert (wait["step"], wait["message_count"], wait["observed"], wait["status"]) == (1, 1, observed, wait_status)
+    if mode == "ready":
+        assert wait["samples"] == calls == 2
+    elif mode == "pending":
+        assert 1 <= wait["samples"] <= calls
+    else:
+        assert wait["samples"] == 1
+    if mode == "hung":
+        assert saved["total_time"] < 2
+    calls_after_play = calls
+    judge = ["harbor", "judge", "--scenario", str(path), "--transcript", str(transcript), "--out", str(verifier)]
+    assert main(judge) == expected_exit
+    assert calls == calls_after_play
+    result = _json(verifier / "simulhausen-result.json")
+    assert result["status"] == status
+    assert result["condition_waits"] == [wait]
+    assert result["checks"][0]["passed"] == {"pass": True, "fail": False, "warn": None}[status]
+    if mode == "ready":
+        condition["expected"] = "different"
+        write_scenarios(path, declaration)
+        assert main(judge) == EXIT_UNVERIFIED
+
+
 def test_play_writes_the_transcript(
     scenario_file: Path, tmp_path: Path, helpers: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -76,7 +161,12 @@ def test_play_writes_the_transcript(
     code = main(["harbor", "play", "--scenario", str(scenario_file), "--out", str(out), "--model", "openai:x"])
 
     assert code == EXIT_OK
-    assert sorted(path.name for path in out.iterdir()) == ["trajectory.json", "transcript.json", "transcript.md"]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "events",
+        "trajectory.json",
+        "transcript.json",
+        "transcript.md",
+    ]
     transcript = _json(out / "transcript.json")
     assert [m["content"] for m in transcript["messages"] if m["role"] == "user"] == [
         "i was charged twice",
@@ -153,7 +243,7 @@ def test_play_removes_an_old_dialogue_before_anything_can_fail(
 
     # A later judge finds no transcript (WARN) instead of grading the old dialogue as new.
     assert code == EXIT_USAGE
-    assert [path.name for path in out.iterdir()] == ["notes.txt"]
+    assert sorted(path.name for path in out.iterdir()) == ["events", "notes.txt"]
 
 
 def interrupted_agent() -> AgentAdapter:
@@ -182,8 +272,12 @@ def test_sigint_keeps_the_dialogue_played_so_far(
     transcript = _json(tmp_path / "transcript.json")
     assert [m["content"] for m in transcript["messages"]] == ["hello", "ok", "hang"]
     assert transcript["error"] == "interrupted (SIGINT or timeout) before the dialogue finished"
+    stream = tmp_path / "events" / f"{transcript['thread_id']}.jsonl"
+    events = [json.loads(line) for line in stream.read_text().splitlines()]
+    assert any(e["kind"] == "target" and e.get("outcome") == "cancelled" for e in events)
     assert "the dialogue did not finish (harness failure): interrupted" in capsys.readouterr().err
     if command == "run":
+        assert events[-1]["outcome"] == "ok" and events[-1]["verdict"] == "warn"
         assert _json(tmp_path / "simulhausen-result.json")["status"] == "warn"
 
 
@@ -246,7 +340,12 @@ def test_judge_writes_the_reward(
         "criterion_1": 1,
         "check_1": 1,
     }
-    assert sorted(path.name for path in out.iterdir()) == ["reward.json", "simulhausen-result.json", "transcript.md"]
+    assert sorted(path.name for path in out.iterdir()) == [
+        "events",
+        "reward.json",
+        "simulhausen-result.json",
+        "transcript.md",
+    ]
     printed = capsys.readouterr().out
     assert "PASS refund\n" in printed
     assert "  criterion 1 passed: The agent is polite\n" in printed
@@ -317,7 +416,9 @@ def test_a_configuration_error_leaves_no_old_reward_behind(
     assert code == EXIT_USAGE
     left = sorted(path.name for path in out.iterdir())
     # run also plays, so it clears the old dialogue too; judge leaves what play wrote there.
-    assert left == ([] if command == "run" else ["trajectory.json", "transcript.json", "transcript.md"])
+    assert left == (
+        ["events"] if command == "run" else ["events", "trajectory.json", "transcript.json", "transcript.md"]
+    )
 
 
 def test_judge_writes_its_files_when_the_judge_breaks(
@@ -352,6 +453,7 @@ def test_run_plays_and_judges_in_one_go(scenario_file: Path, tmp_path: Path, hel
 
     assert code == EXIT_OK
     assert sorted(path.name for path in out.iterdir()) == [
+        "events",
         "reward.json",
         "simulhausen-result.json",
         "trajectory.json",
@@ -478,8 +580,8 @@ def test_files_are_utf8_with_lf_whatever_the_locale(tmp_path: Path) -> None:
         )
         assert done.returncode == EXIT_OK, done.stderr
 
-    written = [*(tmp_path / "run").iterdir(), *(p for p in (tmp_path / "tasks").rglob("*") if p.is_file())]
-    assert len(written) == 11
+    written = [p for name in ("run", "tasks") for p in (tmp_path / name).rglob("*") if p.is_file()]
+    assert len(written) == 12
     for file in written:
         data = file.read_bytes()
         data.decode("utf-8")
@@ -496,3 +598,34 @@ def test_export_errors_exit_1(scenario_file: Path, tmp_path: Path, capsys: pytes
 
     assert code == EXIT_USAGE
     assert "--env 'BAD-NAME' is not an environment variable name" in capsys.readouterr().err
+
+
+def test_russian_transcripts_via_harbor_cli(tmp_path: Path) -> None:
+    scenario = {
+        "id": "test-transcript",
+        "name": "Scenario",
+        "description": "Original description.",
+        "target": TARGET,
+        "checks": [{"type": "reply_contains", "text": "Summary"}],
+        "script": [{"user": "Summary"}, {"agent": True}],
+    }
+    spec = write_scenarios(tmp_path / "s.json", scenario)
+    transcript = tmp_path / "play" / "transcript.json"
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).parent)}
+    for mode in ("play", "judge", "run"):
+        output = tmp_path / mode
+        args = ["harbor", mode, "--scenario", str(spec), "--out", str(output), "--locale", "ru"]
+        if mode == "judge":
+            args += ["--transcript", str(transcript)]
+        completed = subprocess.run(
+            [sys.executable, "-m", "simulhausen", *args], env=env, capture_output=True, encoding="utf-8", check=False
+        )
+        assert completed.returncode == EXIT_OK, completed.stderr
+        markdown = (output / "transcript.md").read_text(encoding="utf-8")
+        assert markdown.startswith("# Scenario\n\nOriginal description.\n")
+        assert "## Диалог" in markdown and "**Пользователь**\n\nSummary" in markdown
+        if mode != "play":
+            assert "## Результат: PASS" in markdown
+            assert _json(output / "reward.json") == {"reward": 1}
+            assert _json(output / "simulhausen-result.json")["status"] == "pass"
+    assert _json(transcript)["messages"][0]["content"] == "Summary"

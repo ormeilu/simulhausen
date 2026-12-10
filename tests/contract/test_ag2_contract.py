@@ -22,6 +22,7 @@ from ag2.testing import TestConfig
 import simulhausen as sim
 from simulhausen import ScenarioState
 from simulhausen.frameworks.ag2 import ag2_adapter
+from simulhausen.testing import ContractTurn, check_adapter_contract
 
 
 def _text(parts: Sequence[Any]) -> str:
@@ -151,12 +152,17 @@ async def test_a_rollback_reaches_the_agent(history: Any) -> None:
 
 
 async def test_transcript_mode_does_not_replay_tool_results() -> None:
-    model = Desk()
-    script = [sim.user("where is my order?"), sim.agent(), sim.user("thanks"), sim.agent()]
-
-    result = await _play(ag2_adapter(_agent(model), history="transcript"), script)
-
-    assert result.messages[3]["content"] == "users: where is my order? | thanks; tool results: none"
+    await check_adapter_contract(
+        ag2_adapter(_agent(Desk()), history="transcript"),
+        [
+            ContractTurn(
+                "where is my order?",
+                "users: where is my order?; tool results: order 7 is shipped",
+                (("lookup_order", "success"),),
+            ),
+            ContractTurn("thanks", "users: where is my order? | thanks; tool results: none", ()),
+        ],
+    )
 
 
 async def test_one_adapter_serves_scenarios_without_sharing_memory() -> None:

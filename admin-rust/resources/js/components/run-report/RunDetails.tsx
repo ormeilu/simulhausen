@@ -1,13 +1,77 @@
 import { timestamp } from '@/features/projects/timestamp.js';
-import { Button } from '@fluxui-dev/react';
+import { Badge, Button } from '@fluxui-dev/react';
 import { ArrowDownTrayIcon, CheckIcon, ClipboardDocumentIcon } from '@fluxui-dev/react/icons';
-import { Fragment, useState } from 'react';
-import type { Job, Run } from './contracts';
+import { Link } from '@inertiajs/react';
+import { Fragment, useId, useState } from 'react';
+import { projectPath, type Job, type Run, type SourceComparison } from './contracts';
 import { copyText, Disclosure, JsonCode, linkClass, mutedClass } from './report-ui';
 
-export function RunDetails({ run, job, path }: { run: Run; job?: Job; path: string }) {
+const comparisonFacts = [
+    ['world_inputs', 'World inputs'],
+    ['scenario_revision', 'Scenario revision'],
+    ['target', 'Target'],
+    ['judge', 'Judge model'],
+    ['settings', 'Grading settings'],
+] as const;
+
+const statusLabels = { same: 'Same', changed: 'Changed', unknown: 'Unknown' };
+
+function AttemptComparison({
+    comparison,
+    runsPath,
+    regrade,
+}: {
+    comparison: SourceComparison;
+    runsPath: string;
+    regrade: boolean;
+}) {
+    const heading = useId();
+    const { source_run_id, source_job_id } = comparison;
+    const sourcePath = source_run_id
+        ? runsPath + '/' + encodeURIComponent(source_run_id) + '?' + new URLSearchParams({ attempt: source_job_id })
+        : null;
+
+    return (
+        <section aria-labelledby={heading} className="space-y-2 border-b border-zinc-200 pb-3 dark:border-zinc-700">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h2 id={heading} className="font-medium">
+                    Source attempt comparison
+                </h2>
+                {sourcePath && (
+                    <Link href={sourcePath} className={linkClass}>
+                        View source report
+                    </Link>
+                )}
+            </div>
+            {sourcePath ? (
+                regrade && <p className={mutedClass}>Target details refer to the saved interaction.</p>
+            ) : (
+                <p className={mutedClass}>The source report is unavailable.</p>
+            )}
+            <dl className="max-w-sm space-y-1">
+                {comparisonFacts.map(([field, label]) => (
+                    <div key={field} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                        <dt>{label}</dt>
+                        <dd>
+                            <Badge size="sm" color={comparison[field] === 'changed' ? 'amber' : 'zinc'}>
+                                {statusLabels[comparison[field]]}
+                            </Badge>
+                        </dd>
+                    </div>
+                ))}
+            </dl>
+            {sourcePath && comparisonFacts.some(([field]) => comparison[field] === 'unknown') && (
+                <p className={mutedClass}>Unknown means one or both attempts lack enough recorded information.</p>
+            )}
+        </section>
+    );
+}
+
+export function RunDetails({ run, job, projectSlug }: { run: Run; job?: Job; projectSlug: string }) {
     const [feedback, setFeedback] = useState('');
     const [copied, setCopied] = useState('');
+    const runsPath = projectPath(projectSlug) + '/runs';
+    const path = runsPath + '/' + encodeURIComponent(run.id);
     const contact = job?.last_contact_at || run.last_contact_at;
     const facts = [
         ['Run ID', run.id],
@@ -23,6 +87,13 @@ export function RunDetails({ run, job, path }: { run: Run; job?: Job; path: stri
 
     return (
         <Disclosure label="Run details" topic="report.identifiers">
+            {job?.source_comparison && (
+                <AttemptComparison
+                    comparison={job.source_comparison}
+                    runsPath={runsPath}
+                    regrade={job.operation === 'regrade'}
+                />
+            )}
             <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[max-content_minmax(0,1fr)]">
                 {facts
                     .filter(([, value]) => value != null && value !== '')

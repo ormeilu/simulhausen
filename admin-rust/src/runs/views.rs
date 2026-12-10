@@ -5,6 +5,7 @@ use laravel::str::Uuid;
 use serde_json::{Value, json};
 
 use super::data::{self, Scope, route_id};
+use super::provenance;
 
 pub(super) async fn show(request: Request) -> laravel::Result<Page> {
     let scope = Scope::require(&request, "reader").await?;
@@ -19,11 +20,22 @@ pub(super) async fn show(request: Request) -> laravel::Result<Page> {
     let selected_id = selected.and_then(|job| job["id"].as_str());
     let mut summary = run_summary(&record, &jobs);
     summary["selected_job_id"] = json!(selected_id);
-    let source_job = summary["manifest"]["source_job_id"]
-        .as_str()
-        .and_then(|id| Uuid::try_parse(id).ok());
-    summary["source_attempt_run_id"] = if let Some(source) = source_job {
-        json!(data::source_run(scope.id(), source).await?)
+    let manifest_source = provenance::source_id(&summary["manifest"]);
+    let selected_source = selected
+        .and_then(|job| provenance::source_id(&job["payload"]))
+        .or(manifest_source);
+    let comparison = match (selected, selected_source) {
+        (Some(child), Some(source)) if child["id"].as_str() != Some(&source.to_string()) => {
+            provenance::compare(scope.id(), source, child).await?
+        }
+        _ => Value::Null,
+    };
+    summary["source_attempt_run_id"] = if let Some(source) = manifest_source {
+        if !comparison.is_null() && selected_source == manifest_source {
+            comparison["source_run_id"].clone()
+        } else {
+            json!(data::source_run(scope.id(), source).await?)
+        }
     } else {
         Value::Null
     };
@@ -58,6 +70,9 @@ pub(super) async fn show(request: Request) -> laravel::Result<Page> {
             .filter_map(|file| file["name"].as_str());
         let actions = available_actions(job, names);
         let mut item = job_summary(job);
+        if !comparison.is_null() {
+            item["source_comparison"] = comparison.clone();
+        }
         item["result"] = json!(crate::evidence::json(id, "result.json").await?);
         let scenario = item["scenario"]
             .as_str()

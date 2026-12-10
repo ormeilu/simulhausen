@@ -153,15 +153,20 @@ pub(super) async fn jobs(project: Uuid, run: Uuid) -> laravel::Result<Vec<Value>
 }
 
 pub(super) async fn job(project: Uuid, id: Uuid, run: Option<Uuid>) -> laravel::Result<Value> {
-    let row = db::query!(
+    find_job(project, id, run).await?.or_abort(404)
+}
+
+pub(super) async fn find_job(project: Uuid, id: Uuid, run: Option<Uuid>) -> laravel::Result<Option<Value>> {
+    db::query!(
         "SELECT jobs.*, CAST(claimed_at AS TEXT) AS claimed, CAST(finished_at AS TEXT) AS finished,
                 CAST(NULL AS TEXT) AS last_contact_at
          FROM jobs WHERE project_id = {project} AND id = {id} AND (CAST({run} AS TEXT) IS NULL OR run_id = {run})"
     )
     .select_one()
     .await?
-    .or_abort(404)?;
-    read_job(&row)
+    .as_ref()
+    .map(read_job)
+    .transpose()
 }
 
 fn read_job(row: &AnyRow) -> laravel::Result<Value> {
@@ -188,6 +193,20 @@ pub(super) async fn source_run(project: Uuid, source_job: Uuid) -> laravel::Resu
         .await?
         .map(|row| row.try_get("run_id"))
         .transpose()
+}
+
+pub(super) async fn reuses_transcript(project: Uuid, source: Uuid, child: Uuid) -> laravel::Result<bool> {
+    Ok(db::query!(
+        "SELECT 1 FROM job_artifacts original
+         JOIN jobs source_job ON source_job.id = original.job_id AND source_job.project_id = {project}
+         JOIN job_artifacts retained ON retained.sha256 = original.sha256 AND retained.size = original.size
+         JOIN jobs child_job ON child_job.id = retained.job_id AND child_job.project_id = {project}
+         WHERE original.job_id = {source} AND original.name = 'transcript.json'
+           AND retained.job_id = {child} AND retained.name = 'source-transcript.json' AND LENGTH(original.sha256) = 64"
+    )
+    .select_one()
+    .await?
+    .is_some())
 }
 
 pub(super) async fn previous_pass(project: Uuid, run: Uuid, case_id: &str) -> laravel::Result<Option<Uuid>> {

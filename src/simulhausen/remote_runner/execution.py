@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from simulhausen.events import _attempt, _set_verdict, _span
+from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.export import ExportOptions, export_tasks
-from simulhausen.harbor.judge import _grade_transcript, prepare_judge, write_judge_outputs
+from simulhausen.harbor.judge import _grade_transcript, needs_judge, prepare_judge, write_judge_outputs
+from simulhausen.harbor.models import model_string
 from simulhausen.harbor.paths import AGENT_LOGS_SUBDIR, RESULT_FILE, REWARD_FILE, TRAJECTORY_FILE, TRANSCRIPT_FILE
 from simulhausen.harbor.play import _dialogue, build_simulator
 from simulhausen.harbor.spec import load_scenarios, select_scenario
@@ -161,7 +163,8 @@ class ScenarioExecutor:
         self, spec: Any, target: dict[str, Any], context: ExecutionContext, work: Path, *, source_transcript: Any = None
     ) -> ExecutionResult:
         spec.require_gradable()
-        judge = prepare_judge(spec, None)
+        judge_model = self._effective_judge_model(spec)
+        judge = prepare_judge(spec, judge_model)
         adapter = build_target(target)
         simulator = build_simulator(spec, None) if spec.uses_simulator() else None
         _, resolution = self.registry.target(spec.target)
@@ -208,7 +211,7 @@ class ScenarioExecutor:
         write_judge_outputs(out, judgement)
         self._save_result(context, out, judgement.transcript)
         status = cast("FinishStatus", {"pass": "pass", "fail": "fail", "warn": "unverified"}[judgement.status.value])
-        metadata = self._comparison_metadata(spec, context.job)
+        metadata = self._comparison_metadata(spec, context.job, effective_model=judge_model)
         metadata.update(world_seed=transcript.world_seed, generated_inputs=transcript.generated_inputs)
         if repeat:
             initial_hash = self._snapshot_hash(transcript, repeat["initial_snapshot"])
@@ -227,6 +230,7 @@ class ScenarioExecutor:
     ) -> ExecutionResult:
         from simulhausen.harbor.judge import judge_transcript
 
+        judge_model = self._effective_judge_model(spec)
         out = work / "out"
         events = work / "events"
         out.mkdir(exist_ok=True)
@@ -235,7 +239,7 @@ class ScenarioExecutor:
         stop = asyncio.Event()
         follower = asyncio.create_task(collector.follow(stop))
         try:
-            judgement = await judge_transcript(spec, transcript, events_dir=events)
+            judgement = await judge_transcript(spec, transcript, model=judge_model, events_dir=events)
         finally:
             stop.set()
             await follower
@@ -243,7 +247,7 @@ class ScenarioExecutor:
         write_judge_outputs(out, judgement)
         self._save_result(context, out, transcript)
         status = cast("FinishStatus", {"pass": "pass", "fail": "fail", "warn": "unverified"}[judgement.status.value])
-        metadata = self._comparison_metadata(spec, context.job)
+        metadata = self._comparison_metadata(spec, context.job, effective_model=judge_model)
         metadata.update(
             world_seed=transcript.world_seed,
             generated_inputs=transcript.generated_inputs,
@@ -265,8 +269,34 @@ class ScenarioExecutor:
         return cls._value_hash(snapshot)
 
     @staticmethod
-    def _comparison_metadata(spec: Any, job: ClaimedJob) -> dict[str, Any]:
+    def _effective_judge_model(spec: Any) -> str | None:
+        if needs_judge(spec):
+            with contextlib.suppress(ConfigError):
+                return model_string("judge", None, spec.judge_model)
+        return None
+
+    @staticmethod
+    def _comparison_metadata(spec: Any, job: ClaimedJob, *, effective_model: str | None = None) -> dict[str, Any]:
+        checks = [check.model_dump(mode="json") for check in spec.checks]
+        grading_steps = []
+        for index, step in enumerate(spec.steps):
+            settings = step.model_dump(
+                mode="json", include={"judge", "check", "wait_job", "wait_condition"}, exclude_none=True
+            )
+            if settings:
+                grading_steps.append((index, settings))
+        judge = {
+            "model": spec.judge_model
+            or os.environ.get("SIMULHAUSEN_JUDGE_MODEL")
+            or os.environ.get("SIMULHAUSEN_MODEL"),
+            "score_threshold": spec.score_threshold,
+        }
+        if not needs_judge(spec):
+            judge["effective_model"] = None
+        elif effective_model is not None:
+            judge["effective_model"] = effective_model
         return {
+            "provenance_version": 1,
             "scenario": {
                 "id": spec.id,
                 "revision": job.payload.get("revision"),
@@ -274,13 +304,17 @@ class ScenarioExecutor:
             },
             "application_version": job.payload.get("application_version"),
             "criteria": spec.criteria,
-            "checks": [check.model_dump(mode="json") for check in spec.checks],
-            "judge": {
-                "model": spec.judge_model
-                or os.environ.get("SIMULHAUSEN_JUDGE_MODEL")
-                or os.environ.get("SIMULHAUSEN_MODEL"),
-                "score_threshold": spec.score_threshold,
-            },
+            "checks": checks,
+            "judge": judge,
+            "grading_settings_sha256": ScenarioExecutor._value_hash(
+                {
+                    "criteria": spec.criteria,
+                    "checks": checks,
+                    "score_threshold": spec.score_threshold,
+                    "additional_context": spec.additional_context,
+                    "script": grading_steps,
+                }
+            ),
         }
 
     async def _harbor(
@@ -377,6 +411,7 @@ class ScenarioExecutor:
             self._save_events(context)
         context.artifact("harbor-output.txt", output)
         trials = [path for path in (jobs_dir / job.job_id).glob("*/verifier") if path.is_dir()]
+        # A Harbor verifier may resolve its judge inside the task environment.
         metadata = self._comparison_metadata(spec, job)
         metadata.update(repeatable=False, repeat_verified=False)
         if len(trials) != 1:

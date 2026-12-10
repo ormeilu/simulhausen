@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from simulhausen.harbor.spec import ScenarioSpec
 from simulhausen.remote_runner import ExecutionResult, PullRunner, RunnerConfig
 from simulhausen.remote_runner.__main__ import main
 from simulhausen.remote_runner.execution import ScenarioExecutor
+from simulhausen.remote_runner.models import ClaimedJob
 from simulhausen.remote_runner.registry import EnvironmentRegistry
 
 EXAMPLES = Path("examples").resolve()
@@ -57,6 +59,41 @@ class OfflineExecutor:
         context.emit("sdk", {"sequence": 2})
         context.artifact("transcript.json", b'{"messages": []}')
         return ExecutionResult(status="pass")
+
+
+def test_comparison_metadata_records_effective_judge_and_grading_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    job = ClaimedJob(vars(Claim()))
+    declaration = {
+        "id": "refund-once",
+        "name": "Refund once",
+        "description": "Ask twice",
+        "criteria": ["One refund"],
+        "judge_model": "openai:declared",
+        "additional_context": "The first refund succeeded",
+        "script": [{"agent": "Refund succeeded"}, {"judge": {"criteria": ["Answer was accurate"]}}],
+    }
+    spec = ScenarioSpec.model_validate(declaration)
+    monkeypatch.setenv("SIMULHAUSEN_JUDGE_MODEL", "openai:effective-a")
+    original_model = ScenarioExecutor._effective_judge_model(spec)
+    monkeypatch.setenv("SIMULHAUSEN_JUDGE_MODEL", "openai:effective-b")
+    original = ScenarioExecutor._comparison_metadata(spec, job, effective_model=original_model)
+    rerun = ScenarioExecutor._comparison_metadata(
+        spec, job, effective_model=ScenarioExecutor._effective_judge_model(spec)
+    )
+    assert original["provenance_version"] == 1
+    assert original["judge"]["effective_model"] == "openai:effective-a"
+    assert rerun["judge"]["effective_model"] == "openai:effective-b"
+    assert rerun["grading_settings_sha256"] == original["grading_settings_sha256"]
+    assert "effective_model" not in ScenarioExecutor._comparison_metadata(spec, job)["judge"]
+
+    different_settings = [
+        {"additional_context": "The first refund was declined"},
+        {"script": [{"agent": "Refund succeeded"}, {"judge": {"criteria": ["Answer cited evidence"]}}]},
+        {"script": [{"agent": "Refund succeeded"}, {"judge": {"additional_context": "Use the ledger"}}]},
+    ]
+    for update in different_settings:
+        changed = ScenarioExecutor._comparison_metadata(ScenarioSpec.model_validate(declaration | update), job)
+        assert changed["grading_settings_sha256"] != original["grading_settings_sha256"]
 
 
 def config(tmp_path: Path) -> RunnerConfig:

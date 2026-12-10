@@ -79,6 +79,9 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
     const contact = job?.last_contact_at || run.last_contact_at;
     const canAct = project.role === 'admin' || project.role === 'author';
     const compare = (left: string) => base + '/compare?' + new URLSearchParams({ left, right: run.id });
+    const source = job?.source_comparison;
+    const sourceRun = source ? source.source_run_id : run.source_attempt_run_id;
+    const sourceAttempt = source?.source_job_id ?? job?.source_job_id;
 
     return (
         <div className="min-w-0 space-y-4 text-sm">
@@ -106,22 +109,20 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
                     </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                    {run.source_attempt_run_id && (
+                    {sourceRun && (
                         <>
                             <Button
                                 size="sm"
                                 href={
                                     base +
                                     '/runs/' +
-                                    encodeURIComponent(run.source_attempt_run_id) +
-                                    (job?.source_job_id
-                                        ? '?' + new URLSearchParams({ attempt: job.source_job_id })
-                                        : '')
+                                    encodeURIComponent(sourceRun) +
+                                    (sourceAttempt ? '?' + new URLSearchParams({ attempt: sourceAttempt }) : '')
                                 }
                             >
                                 Open source attempt
                             </Button>
-                            <Button size="sm" href={compare(run.source_attempt_run_id)}>
+                            <Button size="sm" href={compare(sourceRun)}>
                                 Compare with source run
                             </Button>
                         </>
@@ -133,7 +134,7 @@ function RunReport({ project, run, jobs, events, artifacts, reviews, environment
                     )}
                 </div>
             </header>
-            <RunDetails key={job?.id} run={run} job={job} path={path} />
+            <RunDetails key={job?.id} run={run} job={job} projectSlug={project.slug} />
             {live && contact && (
                 <p className={mutedClass}>
                     Last runner contact <time dateTime={contact}>{timestamp(contact)}</time>

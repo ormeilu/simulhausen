@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -17,6 +17,7 @@ const modes = [
     'restore',
     'review',
     'table-layout',
+    'provenance',
     ...Object.keys(actions),
 ];
 const mode = process.argv[2];
@@ -32,7 +33,7 @@ assert.ok(
     stateDirectory.isDirectory() && (stateDirectory.mode & 0o077) === 0,
     'Use a private state directory (mode 0700).',
 );
-if (mode === 'provision') {
+if (mode === 'provision' || mode === 'provenance') {
     const existing = await lstat(join(TEST_STATE_DIR, 'runner-token')).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
     });
@@ -179,6 +180,141 @@ async function followUp(action) {
     await page.waitForURL((url) => url.pathname !== source.pathname && url.pathname.startsWith(projectPath + '/runs/'));
     await save(action + '-url', savedPath(page.url()));
     console.log('Submitted ' + action + ' from the source report.');
+}
+
+async function provenance() {
+    await provision();
+    await submit();
+    const token = await read('runner-token');
+    const headers = { authorization: 'Bearer ' + token, accept: 'application/json' };
+    const sourcePath = await read('run-url');
+    const resolution = {
+        name: 'refund-desk',
+        sha256: 'a'.repeat(64),
+        repeat: { contract: 'refund/v1', initial_snapshot: 'initial', initial_reader: 'refund_transactions' },
+    };
+    const transcript = {
+        format: 'simulhausen-transcript/1',
+        world_seed: null,
+        generated_inputs: {},
+        messages: [],
+    };
+    const metadata = {
+        world_seed: transcript.world_seed,
+        generated_inputs: transcript.generated_inputs,
+        initial_world: { snapshot: 'initial', sha256: createHash('sha256').update('[]').digest('hex') },
+        repeat_contract: resolution.repeat.contract,
+        repeatable: true,
+        criteria: [],
+        checks: [],
+        provenance_version: 1,
+        grading_settings_sha256: 'c'.repeat(64),
+        judge: { effective_model: 'original-judge', score_threshold: null },
+    };
+
+    async function record(path, operation, finishMetadata) {
+        const claim = await page.request.post(origin + '/api/runner/claim', {
+            headers,
+            data: { request_id: randomUUID() },
+        });
+        assert.equal(claim.status(), 200, 'Could not claim the ' + operation + ' fixture job.');
+        const job = await claim.json();
+        assert.equal(job.run_id, projectUrl(path).pathname.split('/').at(-1));
+        assert.equal(job.operation, operation);
+        const url = origin + '/api/runner/jobs/' + job.job_id;
+        const manifest = {
+            format: 'simulhausen-runner-manifest/1',
+            job_id: job.job_id,
+            source_job_id: job.source_job_id,
+            environment: job.environment,
+            application_version: operation === 'regrade' ? 'grading-build' : 'refund-build',
+            resolution,
+        };
+        const artifacts = { 'manifest.json': manifest, 'transcript.json': transcript };
+        if (operation === 'regrade') artifacts['source-transcript.json'] = transcript;
+        for (const [name, data] of Object.entries(artifacts)) {
+            const upload = await page.request.put(url + '/artifacts/' + name, {
+                headers: { ...headers, 'content-type': 'application/octet-stream' },
+                data: Buffer.from(JSON.stringify(data)),
+            });
+            assert.equal(upload.status(), 204, 'Could not store ' + name + '.');
+        }
+        const finish = await page.request.post(url + '/finish', {
+            headers,
+            data: { status: 'pass', metadata: finishMetadata },
+        });
+        assert.equal(finish.status(), 204, 'Could not finish the ' + operation + ' fixture job.');
+        return job.job_id;
+    }
+
+    const sourceJob = await record(sourcePath, 'execute', metadata);
+    const variants = {
+        regrade: {
+            metadata: {
+                world_seed: null,
+                generated_inputs: {},
+                checks: [],
+                criteria: ['Refund once'],
+                provenance_version: 1,
+                grading_settings_sha256: 'd'.repeat(64),
+                judge: { effective_model: 'candidate-judge', score_threshold: 7 },
+            },
+            statuses: ['Same', 'Same', 'Same', 'Changed', 'Changed'],
+        },
+        repeat: {
+            metadata: { ...metadata, repeat_verified: true },
+            statuses: ['Same', 'Same', 'Same', 'Same', 'Same'],
+        },
+        execute: {
+            metadata: { world_seed: null, generated_inputs: {}, criteria: [], checks: [] },
+            statuses: ['Unknown', 'Same', 'Same', 'Unknown', 'Unknown'],
+        },
+    };
+    const comparisonName = 'Source attempt comparison';
+    const labels = ['World inputs', 'Scenario revision', 'Target', 'Judge model', 'Grading settings'];
+
+    async function tabTo(locator) {
+        for (let count = 0; count < 60; count++) {
+            if (await locator.evaluate((element) => element.matches(':focus-visible'))) return;
+            await page.keyboard.press('Tab');
+        }
+        assert.fail('Could not reach the control with Tab.');
+    }
+
+    for (const [operation, fixture] of Object.entries(variants)) {
+        await followUp(operation);
+        const childPath = await read(operation + '-url');
+        await record(childPath, operation, fixture.metadata);
+
+        for (const width of [1360, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            for (const theme of ['light', 'dark']) {
+                await page.emulateMedia({ colorScheme: theme });
+                await open(childPath);
+                await page.waitForFunction(
+                    (dark) => document.documentElement.classList.contains('dark') === dark,
+                    theme === 'dark',
+                );
+                const details = button('Run details');
+                await tabTo(details);
+                await page.keyboard.press('Space');
+                assert.equal(await details.getAttribute('aria-expanded'), 'true');
+                const comparison = page.getByRole('region', { name: comparisonName, exact: true });
+                assert.deepEqual(await comparison.locator('dt').allTextContents(), labels);
+                assert.deepEqual(await comparison.locator('dd').allTextContents(), fixture.statuses);
+                assert.ok(await comparison.evaluate((region) => region.scrollWidth <= region.clientWidth));
+                assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+                const source = link('View source report', comparison);
+                await tabTo(source);
+                await comparison.screenshot({ path: join(TEST_STATE_DIR, `${operation}-${width}-${theme}.png`) });
+                await page.keyboard.press('Enter');
+                await page.waitForURL(new URL(sourcePath + '?attempt=' + sourceJob, origin).href);
+                await button('Run details').click();
+                assert.equal(await page.getByRole('region', { name: comparisonName, exact: true }).count(), 0);
+            }
+        }
+    }
+    console.log('Verified source and child reports for all three actions at 1360px and 390px in both themes.');
 }
 
 async function report(runPath) {
@@ -350,7 +486,9 @@ try {
     await button('Sign in').click();
     await page.waitForURL(origin + '/projects');
 
-    if (mode === 'provision' || mode === 'submit') {
+    if (mode === 'provenance') {
+        await provenance();
+    } else if (mode === 'provision' || mode === 'submit') {
         if (mode === 'provision') await provision();
         await submit();
     } else if (Object.hasOwn(actions, mode)) {

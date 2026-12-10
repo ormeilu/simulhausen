@@ -70,6 +70,18 @@ export interface Snapshot {
     value: unknown;
 }
 
+export type ComparisonStatus = 'same' | 'changed' | 'unknown';
+
+export interface SourceComparison {
+    source_run_id: string | null;
+    source_job_id: string;
+    world_inputs: ComparisonStatus;
+    scenario_revision: ComparisonStatus;
+    target: ComparisonStatus;
+    judge: ComparisonStatus;
+    settings: ComparisonStatus;
+}
+
 export interface Job {
     case_id?: string;
     id: string;
@@ -82,6 +94,7 @@ export interface Job {
     source?: string | null;
     revision?: string | null;
     source_job_id?: string | null;
+    source_comparison?: SourceComparison;
     application_version?: string | null;
     last_contact_at?: string | null;
     manifest?: { environment?: string; suite?: string | null } | null;

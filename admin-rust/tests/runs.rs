@@ -139,6 +139,171 @@ fn id(path: &str) -> &str {
     path.rsplit('/').next().unwrap()
 }
 
+async fn upload_recorded_target(app: &Application, payload: &Value, application_version: Value) {
+    let manifest = json!({
+        "job_id": payload["job_id"], "source_job_id": payload["source_job_id"],
+        "environment": payload["environment"], "application_version": application_version,
+        "resolution": {"name":"refund", "sha256":"a".repeat(64), "repeat":{"contract":"refund/v1", "initial_snapshot":"initial", "initial_reader":"refund_transactions"}},
+    });
+    upload(
+        app,
+        payload["job_id"].as_str().unwrap(),
+        "manifest.json",
+        &manifest.to_string(),
+    )
+    .await;
+}
+
+#[laravel::test]
+async fn follow_up_reports_compare_recorded_provenance_without_filling_historical_gaps(app: Application) {
+    let version = asset_version(&app).await;
+    let (author, reader, _) = setup().await;
+    let scenario = publish(&app, &author, "Refund", REFUND).await;
+    let run = queue(&app, &author, json!({"environment":"test", "scenario":id(&scenario)})).await;
+    let source = claim(&app).await;
+    let source_job = source["job_id"].as_str().unwrap();
+    let transcript = |generated_inputs: Value| {
+        json!({"format":"simulhausen-transcript/1", "world_seed":null, "generated_inputs":generated_inputs}).to_string()
+    };
+    let source_transcript = transcript(json!({"generated_rows":{}, "answer":" x "}));
+    let metadata = json!({
+        "world_seed": null, "generated_inputs": {"generated_rows":{}, "answer":" x "}, "initial_world": {"sha256":"b".repeat(64)},
+        "provenance_version":1, "grading_settings_sha256":"c".repeat(64),
+        "criteria": [], "checks": [], "judge": {"effective_model":"original", "score_threshold":null}, "repeatable":true,
+    });
+    upload_recorded_target(&app, &source, source["application_version"].clone()).await;
+    upload(&app, source_job, "transcript.json", &source_transcript).await;
+    finish(&app, source_job, "pass", metadata.clone()).await;
+    let original = inertia(app.get(&run), &reader, &version).await;
+    assert!(original.json()["props"]["jobs"][0].get("source_comparison").is_none());
+
+    let actions = format!("{run}/jobs/{source_job}/actions");
+    let mut execute_path = None;
+    for (operation, case, expected) in [
+        ("repeat", "repeat", ["same", "same", "same", "same", "same"]),
+        (
+            "regrade",
+            "verified regrade",
+            ["same", "same", "same", "changed", "changed"],
+        ),
+        (
+            "regrade",
+            "unverified recording",
+            ["unknown", "same", "unknown", "changed", "changed"],
+        ),
+        (
+            "execute",
+            "partial history",
+            ["unknown", "same", "unknown", "unknown", "unknown"],
+        ),
+        (
+            "execute",
+            "changed shape",
+            ["changed", "same", "changed", "same", "same"],
+        ),
+        (
+            "execute",
+            "changed whitespace",
+            ["changed", "same", "same", "same", "same"],
+        ),
+        (
+            "execute",
+            "missing transcript",
+            ["unknown", "same", "same", "same", "same"],
+        ),
+        (
+            "execute",
+            "legacy grading metadata",
+            ["same", "same", "same", "unknown", "unknown"],
+        ),
+    ] {
+        let input = match operation {
+            "regrade" => json!({"operation":operation, "judge_alias":"candidate", "application_version":"judge-build"}),
+            _ => json!({"operation":operation}),
+        };
+        let path = location(&web(app.post(&actions), &author).json(input).await);
+        let child = claim(&app).await;
+        let child_id = child["job_id"].as_str().unwrap();
+        let (recorded_version, mut child_metadata) = match case {
+            "verified regrade" | "unverified recording" => (
+                child["application_version"].clone(),
+                json!({
+                    "world_seed":null, "generated_inputs":{"generated_rows":{}, "answer":" x "}, "criteria":[], "checks":[],
+                    "provenance_version":1, "grading_settings_sha256":"d".repeat(64),
+                    "judge":{"effective_model":"candidate", "score_threshold":null},
+                }),
+            ),
+            "partial history" => (
+                Value::Null,
+                json!({"world_seed":null, "generated_inputs":{"generated_rows":{}, "answer":" x "}, "criteria":[], "judge":{"model":null}}),
+            ),
+            "changed shape" => (json!("other-version"), metadata.clone()),
+            _ => (child["application_version"].clone(), metadata.clone()),
+        };
+        if case == "legacy grading metadata" {
+            child_metadata.as_object_mut().unwrap().remove("provenance_version");
+            child_metadata["judge"] = json!({"model":"original", "score_threshold":null});
+        }
+        upload_recorded_target(&app, &child, recorded_version).await;
+        if case == "verified regrade" {
+            upload(&app, child_id, "source-transcript.json", &source_transcript).await;
+        } else if case == "unverified recording" {
+            upload(&app, child_id, "source-transcript.json", "{}").await;
+        }
+        if case == "changed shape" {
+            upload(
+                &app,
+                child_id,
+                "transcript.json",
+                &transcript(json!({"generated_rows":[], "answer":" x "})),
+            )
+            .await;
+        } else if case == "changed whitespace" {
+            upload(
+                &app,
+                child_id,
+                "transcript.json",
+                &transcript(json!({"generated_rows":{}, "answer":"x"})),
+            )
+            .await;
+        } else if case != "missing transcript" {
+            upload(&app, child_id, "transcript.json", &source_transcript).await;
+        }
+        finish(&app, child_id, "pass", child_metadata).await;
+        let report = inertia(app.get(format!("{path}?attempt={child_id}")), &reader, &version).await;
+        let [world_inputs, scenario_revision, target, judge, settings] = expected;
+        report.assert_ok().assert_json_path(
+            "props.jobs.0.source_comparison",
+            json!({
+                "source_run_id": id(&run), "source_job_id": source_job, "world_inputs": world_inputs,
+                "scenario_revision": scenario_revision, "target": target, "judge": judge, "settings": settings,
+            }),
+        );
+        if case == "partial history" {
+            execute_path = Some(path);
+        }
+    }
+
+    // A lineage pointer that resolves only in a different project cannot provide evidence or a report link.
+    let outside = project("other-provenance").await;
+    let source_uuid = Uuid::parse_str(source_job).unwrap();
+    db::query!("UPDATE jobs SET project_id = {outside} WHERE id = {source_uuid}")
+        .update()
+        .await
+        .unwrap();
+    inertia(app.get(execute_path.unwrap()), &reader, &version)
+        .await
+        .assert_ok()
+        .assert_json_path("props.run.source_attempt_run_id", Value::Null)
+        .assert_json_path(
+            "props.jobs.0.source_comparison",
+            json!({
+                "source_run_id": null, "source_job_id": source_job, "world_inputs":"unknown",
+                "scenario_revision":"unknown", "target":"unknown", "judge":"unknown", "settings":"unknown",
+            }),
+        );
+}
+
 #[laravel::test]
 async fn suite_gate_and_repeat_keep_the_released_bytes_and_attempt_inventory(app: Application) {
     let version = asset_version(&app).await;
@@ -315,7 +480,8 @@ async fn saved_evidence_drives_replay_comparisons_and_calibration(app: Applicati
     finish(&app, candidate, "pass", json!({})).await;
     inertia(app.get(&regrade), &reader, &version)
         .await
-        .assert_json_path("props.run.source_attempt_run_id", id(&run));
+        .assert_json_path("props.run.source_attempt_run_id", id(&run))
+        .assert_json_path("props.jobs.0.source_comparison.scenario_revision", "changed");
 
     inertia(
         app.get(format!("{BASE}/calibration/compare?candidate={candidate}")),

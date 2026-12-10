@@ -23,6 +23,8 @@ Supply `TEST_APP_URL`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` for the test installat
 3. Run `node tests/browser/installation.mjs report`. The script opens the completed run and checks the verdict, three snapshots, final refund rows, execution trace and recorded dialogue. It saves a screenshot in the state directory. Set `TEST_EXPECTED_STATUS=pass` for the passing control.
 4. The `regrade`, `repeat` and `execute` modes submit actions from the source report. After the runner processes an action, set `TEST_OPERATION` to that action and run `report` to inspect it. Repeat requires a registered initial-world contract. To test human calibration, run `review` after completing the duplicate control and its regrade. The `table-layout` mode exercises sorting and column resizing in the project tables.
 
+To check follow-up provenance on a disposable [local installation](../../admin-rust/README.md#run-locally), use an empty private `TEST_STATE_DIR` and run `node tests/browser/installation.mjs provenance`. This mode provisions its own fixture, submits the three actions from the source report, and posts controlled finish metadata and artifacts through the runner API. It verifies the recorded comparison and keyboard navigation back to the source report at 1360px and 390px in both themes. The state directory contains a screenshot of each comparison.
+
 ### Upgrade and restore
 
 1. Before replacing the Rust image or restoring the installation, run `node tests/browser/installation.mjs capture` after the runner has completed. It verifies the report and records SHA-256 digests of the published revision, run manifest and downloaded evidence files.

@@ -830,6 +830,12 @@ permission and publish the comment even when the gate exits nonzero:
     GH_TOKEN: ${{ github.token }}
 ```
 
+This repository's refund job publishes one compact comment on same-repository pull requests.
+A later run updates the bot's existing comment. When the single refund attempt has an uploaded
+artifact, the comment includes its attempt ID and download link. Fork pull requests retain the
+job summary and the artifact. The comment job has no checkout and only needs permission to write
+to the pull request.
+
 The report links the CI job when `CI_JOB_URL` (GitLab) or the `GITHUB_*` run variables are set.
 On GitLab, if you archive the directory written by `--sim-artifacts` under `CI_PROJECT_DIR`,
 the comment also links to the affected attempt's directory in the artifact browser.

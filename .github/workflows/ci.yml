@@ -82,6 +82,10 @@ jobs:
       - run: python3 tests/postgres_smoke.py
   refund-scenario:
     runs-on: ubuntu-latest
+    outputs:
+      compact_note: ${{ steps.note.outputs.body }}
+      artifact_url: ${{ steps.attempt.outputs.artifact-url }}
+      attempt_id: ${{ steps.note.outputs.attempt_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
@@ -99,16 +103,54 @@ jobs:
         if: always() && hashFiles('refund-pytest/comment.md') != ''
         run: cat refund-pytest/comment.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
+        id: attempt
         if: always()
         with:
           name: refund-pytest
           path: refund-pytest
+      - name: Prepare the compact refund note
+        id: note
+        if: always() && hashFiles('refund-pytest/comment.md') != ''
+        run: |
+          echo "body=$(base64 -w0 refund-pytest/comment.md)" >> "$GITHUB_OUTPUT"
+          jq -r 'if (.scenarios | length) == 1 then "attempt_id=\(.scenarios[0].attempt_id)" else empty end' \
+            refund-pytest/report.json >> "$GITHUB_OUTPUT"
       - run: sh examples/harbor/check_refund.sh "$RUNNER_TEMP/refund-scenario"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: refund-scenario
           path: ${{ runner.temp }}/refund-scenario/jobs
+  refund-comment:
+    needs: refund-scenario
+    if: >-
+      always() && !cancelled() && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.refund-scenario.outputs.compact_note != ''
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Publish or update the refund gate comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          NOTE: ${{ needs.refund-scenario.outputs.compact_note }}
+          ATTEMPT: ${{ needs.refund-scenario.outputs.attempt_id }}
+          ARTIFACT_URL: ${{ needs.refund-scenario.outputs.artifact_url }}
+        run: |
+          printf '%s' "$NOTE" | base64 --decode > comment.md
+          if [[ "$ATTEMPT" =~ ^[0-9a-fA-F-]{36}$ && -n "$ARTIFACT_URL" ]]; then
+            printf '\n[Download refund attempt %s](%s)\n' "$ATTEMPT" "$ARTIFACT_URL" >> comment.md
+          fi
+          endpoint="repos/$GITHUB_REPOSITORY/issues"
+          existing=$(gh api --paginate "$endpoint/$PR/comments" --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- simulhausen-report -->"))) | .id' | tail -1)
+          if [[ -n "$existing" ]]; then
+            gh api --silent --method PATCH "$endpoint/comments/$existing" -F body=@comment.md
+          else
+            gh api --silent --method POST "$endpoint/$PR/comments" -F body=@comment.md
+          fi
   # Each framework adapter against the real library with a scripted model: no network, no API keys.
   # The frameworks are not in uv.lock; every job installs the latest release into its own overlay,
   # so a breaking release of one framework shows up here and nowhere else.

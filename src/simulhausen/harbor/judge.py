@@ -31,11 +31,12 @@ from simulhausen.harbor.models import resolve_model
 from simulhausen.harbor.paths import RESULT_FILE, REWARD_FILE, TRANSCRIPT_MARKDOWN_FILE
 from simulhausen.harbor.registered_checks import evaluate_registered
 from simulhausen.harbor.spec import JudgeCheckpointSpec, RegisteredCheck, SnapshotEqualsCheck
-from simulhausen.harbor.transcript import transcript_markdown, write_json, write_text
+from simulhausen.harbor.transcript import FILTERED_TRANSCRIPT_FORMAT, transcript_markdown, write_json, write_text
 from simulhausen.reporting import ScenarioRecord, collector, serialize_records
 from simulhausen.types import CriterionVerdict, ScenarioResult, ScenarioStatus
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from simulhausen.harbor.registered_checks import RegisteredCheckProvider
@@ -196,31 +197,46 @@ class Judgement:
         }
 
     def markdown(self) -> str:
-        """The outcome as markdown, for the top of the verifier's ``transcript.md``."""
-        result = self.result
-        lines = [f"## Outcome: {result.status.value.upper()}", ""]
-        if reason := (result.reasoning if result.success else result.failure_summary()):
-            lines += [reason, ""]
-        if self.criteria:
-            lines.append("### Criteria")
-            for graded in self.criteria:
-                where = f" (checkpoint script[{graded.step}])" if graded.step is not None else ""
-                verdict = graded.verdict
-                lines.append(
-                    f"- {_MARK[verdict.status]} {graded.number}. {verdict.criterion}{where}: {verdict.reasoning}"
-                )
-            lines.append("")
-        if (score := result.judge_score) is not None:
-            mark = _MARK["passed" if score.passed else "failed"]
-            summary = f"{mark} {score.raw_score}/10, threshold {score.threshold}: {score.reasoning or '-'}"
-            lines += ["### Judge score", "", summary, ""]
-        if self.checks:
-            lines.append("### Checks")
-            for check in self.checks:
-                where = f" (script[{check.step}])" if check.step is not None else ""
-                reasoning = f": {check.reasoning}" if check.reasoning else ""
-                lines.append(f"- {_MARK[check.status]} {check.number}. {check.label}{where}{reasoning}")
-        return "\n".join(lines).rstrip() + "\n"
+        """The outcome as markdown, for the top of the verifier's `transcript.md`."""
+        return _judgement_markdown(self.result, self.criteria, self.checks)
+
+
+def _judgement_markdown(
+    result: ScenarioResult,
+    criteria: list[GradedCriterion],
+    checks: list[CheckOutcome],
+    *,
+    redact: Callable[[str], str] = str,
+    redact_reasoning: Callable[[str], str] = str,
+) -> str:
+    lines = [f"## Outcome: {result.status.value.upper()}", ""]
+    if result.success:
+        if result.reasoning:
+            lines += [redact_reasoning(result.reasoning), ""]
+    elif reason := result.failure_summary():
+        lines += [redact(reason), ""]
+    if criteria:
+        lines.append("### Criteria")
+        for graded in criteria:
+            where = f" (checkpoint script[{graded.step}])" if graded.step is not None else ""
+            verdict = graded.verdict
+            lines.append(
+                f"- {_MARK[verdict.status]} {graded.number}. {redact(verdict.criterion)}{where}: "
+                f"{redact_reasoning(verdict.reasoning)}"
+            )
+        lines.append("")
+    if (score := result.judge_score) is not None:
+        mark = _MARK["passed" if score.passed else "failed"]
+        reason = redact_reasoning(score.reasoning) if score.reasoning else "-"
+        summary = f"{mark} {score.raw_score}/10, threshold {score.threshold}: {reason}"
+        lines += ["### Judge score", "", summary, ""]
+    if checks:
+        lines.append("### Checks")
+        for check in checks:
+            where = f" (script[{check.step}])" if check.step is not None else ""
+            reasoning = f": {redact_reasoning(check.reasoning)}" if check.reasoning else ""
+            lines.append(f"- {_MARK[check.status]} {check.number}. {redact(check.label)}{where}{reasoning}")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def build_judge(spec: ScenarioSpec, model: str | None) -> JudgeAgent:
@@ -478,6 +494,10 @@ async def _grade_transcript(
 ) -> Judgement:
     spec.require_gradable()
     started = time.perf_counter()
+    if transcript.format == FILTERED_TRANSCRIPT_FORMAT:
+        return _conclude(
+            spec, transcript, None, started, harness="cannot regrade: the evidence export omitted recorded data"
+        )
     state = _judged_state(spec, transcript)
     if problem := _mismatch(spec, transcript):
         return _conclude(spec, transcript, state, started, harness=problem)

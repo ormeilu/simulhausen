@@ -1,0 +1,2 @@
+[evidence_export]
+omit_fields = ["id", "name", "status", "handle", "number"]

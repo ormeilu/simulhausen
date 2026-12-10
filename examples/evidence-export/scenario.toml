@@ -1,0 +1,13 @@
+[[scenarios]]
+id = "billing-history"
+name = "Billing history"
+description = "Inspect the retained billing entry."
+target = { type = "python", factory = "evidence_target:target" }
+script = [
+    { user = "Look up the billing ledger." },
+    { agent = true },
+    { capture = { name = "ledger", reader = "ledger" } },
+]
+checks = [
+    { type = "snapshot_equals", name = "Ledger matches the expected entry", snapshot = "ledger", expected = { public = "different entry" } },
+]

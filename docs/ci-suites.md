@@ -59,6 +59,9 @@ pytest --sim-suite=ci-artifacts/release.json \
 
 The command runs just the release by default. Append a path such as `tests/unit` to run regular pytest tests in the same process. An independent failed assertion still fails CI. The JSON report records the original pytest exit code alongside the gate decision. Archive `results.json` even if pytest exits nonzero. Its full attempt records may contain private evidence.
 
+To archive shareable reports and attempt bundles, use `--sim-export-policy` and fresh output paths.
+Keep the release manifest in its private artifact. [Evidence export configuration](evidence-exports.md)
+
 The release supplies the attempt counts, per-case verdict thresholds and suite gate. A rule for a source record's `case_id` takes precedence over a rule for its stable `scenario_id`. Unspecified fields of the chosen rule use the suite defaults. Explicit Git and admin copies with the same stable ID receive separate pytest items and votes. For a declaration containing several scenarios, only the referenced stable ID executes.
 
 Missing or repeated scheduled attempts fail the gate, including cases skipped or deselected by pytest. A completed attempt with an unavailable judge is unverified and is evaluated under the pinned coverage policy. Use `--collect-only` to inspect the inventory without grading. Combining a release with `--sim-trials`, `--sim-gate` or `--sim-benchmark` is a usage error.

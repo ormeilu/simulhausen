@@ -35,6 +35,7 @@ from simulhausen.adapters import agno_adapter, function_adapter
 from simulhausen.agents import JudgeAgent, JudgeVerdict, UserSimulatorAgent, UserTurn
 from simulhausen.config import SimulationConfig, configure, get_config
 from simulhausen.events import event_span, event_streams
+from simulhausen.evidence_export import EvidenceExportPolicy
 from simulhausen.exceptions import (
     MissingEvidence,
     SimulationBackendError,
@@ -109,6 +110,7 @@ __all__ = [
     "CrescendoStrategy",
     "CriterionStatus",
     "CriterionVerdict",
+    "EvidenceExportPolicy",
     "ExpectedCall",
     "GoatStrategy",
     "Job",

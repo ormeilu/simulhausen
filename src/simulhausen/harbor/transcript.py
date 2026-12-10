@@ -56,6 +56,8 @@ __all__ = [
 ]
 
 TRANSCRIPT_FORMAT: Final = "simulhausen-transcript/1"
+# A separate format makes older graders reject an export with omitted evidence.
+FILTERED_TRANSCRIPT_FORMAT: Final = "simulhausen-filtered-transcript/1"
 # Oldest ATIF version with every field written here, so older Harbor viewers read it too.
 ATIF_VERSION: Final = "ATIF-v1.6"
 AGENT_NAME: Final = "simulhausen"
@@ -151,7 +153,7 @@ class Checkpoint(_Record):
 class Transcript(_Record):
     """``transcript.json``: the dialogue ``play`` recorded, as ``judge`` reads it back."""
 
-    format: Literal["simulhausen-transcript/1"] = TRANSCRIPT_FORMAT
+    format: Literal["simulhausen-transcript/1", "simulhausen-filtered-transcript/1"] = TRANSCRIPT_FORMAT
     simulhausen_version: str
     scenario: ScenarioRef
     thread_id: str
@@ -333,13 +335,14 @@ def read_transcript(path: Path) -> Transcript:
     except json.JSONDecodeError as exc:
         raise TranscriptError(f"the transcript {path} is not valid JSON: {exc}") from exc
     found = data.get("format") if isinstance(data, dict) else None
-    if found != TRANSCRIPT_FORMAT:
+    if found not in (TRANSCRIPT_FORMAT, FILTERED_TRANSCRIPT_FORMAT):
         raise TranscriptError(f"{path} is not a {TRANSCRIPT_FORMAT} transcript (format: {found!r})")
     try:
         transcript = Transcript.model_validate(data)
     except ValidationError as exc:
         raise TranscriptError(f"the transcript {path} is malformed: {exc}") from exc
-    transcript.to_state()  # surfaces unreadable tool records now, not halfway through grading
+    if transcript.format == TRANSCRIPT_FORMAT:
+        transcript.to_state()  # surface unreadable tool records before grading
     return transcript
 
 

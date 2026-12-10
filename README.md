@@ -834,6 +834,9 @@ The report links the CI job when `CI_JOB_URL` (GitLab) or the `GITHUB_*` run var
 On GitLab, if you archive the directory written by `--sim-artifacts` under `CI_PROJECT_DIR`,
 the comment also links to the affected attempt's directory in the artifact browser.
 
+Set a project policy with `--sim-export-policy` to filter private fields from reports and declarative
+attempt bundles before archiving them. [Evidence export configuration](docs/evidence-exports.md)
+
 On GitLab, this job runs the checked-in refund example. It assumes a runner with `uv` and an
 authenticated `glab` allowed to comment on the project. The job publishes the compact result even
 when the gate blocks the merge. If the preceding release's JSON report is available at

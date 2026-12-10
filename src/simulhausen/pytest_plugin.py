@@ -13,6 +13,7 @@ are written when their paths are given. Without simulation results it stays quie
 
 from __future__ import annotations
 
+import json
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -24,11 +25,15 @@ from simulhausen import ci_suites
 from simulhausen.config import configure
 from simulhausen.diff import diff_reports, load_report
 from simulhausen.events import event_streams
+from simulhausen.evidence_export import EvidenceExportError, EvidenceExportPolicy
 from simulhausen.policy import GateDecision, GatePolicy, evaluate
+from simulhausen.pytest_export import EXPORT, WORKER_EXPORT_KEY, ExportSession, check_destinations, publish_report
 from simulhausen.pytest_files import add_artifact_option, announce_stream
 from simulhausen.pytest_files import pytest_collect_file as collect_scenario_file
 from simulhausen.reporting import (
     ScenarioRecord,
+    _render_comment,
+    _render_markdown,
     _report_payload,
     collector,
     deserialize_records,
@@ -46,6 +51,8 @@ if TYPE_CHECKING:
 
 _WORKER_RECORDS_KEY = "simulhausen_records"
 _WORKER_SELECTED_KEY = "simulhausen_selected"
+_WORKER_BUDGET_KEY = "simulhausen_evidence_budget"
+_WORKER_COUNT = pytest.StashKey[int]()
 _POLICY = pytest.StashKey[GatePolicy]()
 _SELECTED = pytest.StashKey[set[str]]()
 _DECISION = pytest.StashKey[GateDecision]()
@@ -71,6 +78,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption("--sim-gate", metavar="PATH", help="evaluate the simulation suite with the TOML policy at PATH")
     group.addoption("--sim-events", type=Path, metavar="DIR", help="stream live per-attempt JSONL events to DIR")
+    group.addoption("--sim-export-policy", type=Path, metavar="PATH", help="filter shareable reports and attempt files")
     add_artifact_option(group)
     ci_suites.add_options(group)
     group.addoption("--sim-report-comment", metavar="PATH", help="write a short evidence-free Markdown CI comment")
@@ -133,13 +141,23 @@ class _BenchmarkFailures:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if path := config.getoption("--sim-export-policy"):
+        try:
+            policy = EvidenceExportPolicy.load(path)
+            worker_limit = getattr(config, "workerinput", {}).get(_WORKER_BUDGET_KEY)
+            config.stash[EXPORT] = (
+                ExportSession(policy) if worker_limit is None else ExportSession(policy, worker_limit=worker_limit)
+            )
+            check_destinations(config)
+        except (OSError, EvidenceExportError) as exc:
+            raise pytest.UsageError(f"--sim-export-policy: {exc}") from exc
     try:
         ci_suites.configure_suite(config)
     except ci_suites.SuiteUnavailable as exc:
         if not _is_xdist_worker(config) and not config.option.collectonly:
             gate = replace(
                 evaluate(GatePolicy(), []),
-                reasons=[str(exc)],
+                reasons=["Required suite release unavailable (unverified)" if EXPORT in config.stash else str(exc)],
                 pytest_exit_code_before_gate=int(pytest.ExitCode.USAGE_ERROR),
             )
             _write_reports(config, [], gate)
@@ -191,10 +209,17 @@ def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.Fil
 
 
 @pytest.hookimpl(optionalhook=True)
+def pytest_xdist_setupnodes(config: pytest.Config, specs: list[Any]) -> None:
+    config.stash[_WORKER_COUNT] = len(specs)
+
+
+@pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node: Any) -> None:
     suite = node.config.stash.get(ci_suites.SUITE, None)
     if suite is not None:
         node.workerinput["simulhausen_published_suite"] = suite.report()
+    if export := node.config.stash.get(EXPORT, None):
+        node.workerinput[_WORKER_BUDGET_KEY] = export.worker_budget(node.config.stash.get(_WORKER_COUNT, 1))
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
@@ -222,10 +247,19 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     config = session.config
     evidence = bool(config.getoption("--sim-report-evidence"))
+    export = config.stash.get(EXPORT, None)
+    if export is not None and exitstatus in (pytest.ExitCode.INTERRUPTED, pytest.ExitCode.INTERNAL_ERROR):
+        export.incomplete = True
     if _is_xdist_worker(config):
-        payload = serialize_records(_ordered_records(), evidence=evidence)
+        payload = serialize_records(_ordered_records(), evidence=evidence or export is not None)
         workeroutput = config.workeroutput  # ty: ignore[unresolved-attribute]
         workeroutput[_WORKER_RECORDS_KEY] = payload
+        if export is not None:
+            workeroutput[WORKER_EXPORT_KEY] = (
+                export.incomplete,
+                export.redactor.observations(),
+                export.staged,
+            )
         if _SELECTED in config.stash:
             workeroutput[_WORKER_SELECTED_KEY] = sorted(config.stash[_SELECTED])
         return
@@ -260,7 +294,45 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
     if config.getoption("--sim-report-comment") and _BASELINE in config.stash:
         head = _report_payload(records, gate=gate, suite=published)
         comparison = diff_reports(config.stash[_BASELINE], head)
-    renderers: tuple[tuple[str, Callable[[list[ScenarioRecord]], str]], ...] = (
+    if export := config.stash.get(EXPORT, None):
+        redactor = export.redactor
+        if export.incomplete:
+            raise pytest.UsageError("--sim-export-policy: an attempt's evidence could not be inspected")
+        try:
+            check_destinations(config)
+            redactor.observe(_report_payload(records, evidence=True, gate=gate, suite=published))
+            renderers = (
+                ("--sim-report-md", lambda: _render_markdown(records, gate=gate, redactor=redactor)),
+                (
+                    "--sim-report-comment",
+                    lambda: _render_comment(
+                        records,
+                        gate=gate,
+                        comparison=comparison,
+                        anonymous=True,
+                        artifact_dirs=frozenset(path for path, _ in export.staged),
+                    ),
+                ),
+                (
+                    "--sim-report",
+                    lambda: json.dumps(
+                        redactor.project(_report_payload(records, evidence=evidence, gate=gate, suite=published)),
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                ),
+            )
+            # Prepare every requested report before exposing any of them.
+            rendered = [
+                (Path(target), render()) for option, render in renderers if (target := config.getoption(option))
+            ]
+            export.publish()
+            for path, content in rendered:
+                publish_report(path, content)
+        except (OSError, EvidenceExportError) as exc:
+            raise pytest.UsageError(f"--sim-export-policy: {exc}") from exc
+        return
+    legacy_renderers: tuple[tuple[str, Callable[[list[ScenarioRecord]], str]], ...] = (
         (
             "--sim-report",
             lambda records: to_json(records, evidence=evidence, gate=gate, suite=published),
@@ -268,7 +340,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
         ("--sim-report-md", lambda records: to_markdown(records, gate=gate)),
         ("--sim-report-comment", lambda records: to_comment(records, gate=gate, comparison=comparison)),
     )
-    for option, render in renderers:
+    for option, render in legacy_renderers:
         if target := config.getoption(option):
             path = Path(target)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,13 +348,26 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
 
 
 @pytest.hookimpl(optionalhook=True)
-def pytest_testnodedown(node: object, error: object) -> None:
+def pytest_testnodedown(node: Any, error: object) -> None:
     """Merge worker-local results into the pytest-xdist controller."""
     workeroutput = getattr(node, "workeroutput", {})
     if selected := workeroutput.get(_WORKER_SELECTED_KEY):
-        node.config.stash.setdefault(_SELECTED, set()).update(selected)  # ty: ignore[unresolved-attribute]
+        node.config.stash.setdefault(_SELECTED, set()).update(selected)
     if payload := workeroutput.get(_WORKER_RECORDS_KEY, []):
         collector.records.extend(deserialize_records(payload))
+    config = getattr(node, "config", None)
+    if config is not None and (export := config.stash.get(EXPORT, None)):
+        sent = workeroutput.get(WORKER_EXPORT_KEY)
+        if error is not None or sent is None:
+            export.incomplete = True
+        else:
+            incomplete, values, staged = sent
+            export.incomplete |= incomplete
+            try:
+                export.redactor.add_observations(values)
+                export.add_staged(staged)
+            except EvidenceExportError:
+                export.incomplete = True
 
 
 def pytest_terminal_summary(terminalreporter: object, exitstatus: int, config: pytest.Config) -> None:

@@ -12,12 +12,13 @@ from uuid import uuid4
 import pytest
 
 from simulhausen._provenance import declaration_provenance, observed_provenance
-from simulhausen.events import event_streams
+from simulhausen.events import _capture_event_streams, event_streams
 from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.judge import write_judge_outputs
 from simulhausen.harbor.play import play_and_judge
 from simulhausen.harbor.spec import load_scenarios
 from simulhausen.harbor.transcript import write_play_outputs
+from simulhausen.pytest_export import EXPORT
 from simulhausen.reporting import collector
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ def add_artifact_option(group: pytest.OptionGroup) -> None:
         "--sim-artifacts",
         type=Path,
         metavar="DIR",
-        help="save a private attempt directory with events, transcript and checks for each declarative pytest item",
+        help="save events, transcript and checks per declarative attempt (private without an export policy)",
     )
 
 
@@ -78,26 +79,36 @@ class ScenarioItem(pytest.Item):
         assert self.spec.target is not None
         count = self.published_attempts or self.config.getoption("--sim-trials") or 1
         artifacts: Path | None = self.config.getoption("--sim-artifacts")
+        export = self.config.stash.get(EXPORT, None)
         failures = []
         for trial in range(1, count + 1):
             provenance = declaration_provenance(self.spec)
-            output = artifacts / self.spec.id / uuid4().hex if artifacts else None
-            if output is not None:
-                output.mkdir(mode=0o700, parents=True)
-                print(f"Trial {trial}/{count}: {output}", flush=True)
-            with event_streams(output / "events", on_open=announce_stream) if output else nullcontext():
-                judgement = await play_and_judge(
-                    self.spec,
-                    self.spec.target,
-                    on_played=partial(write_play_outputs, output) if output else None,
-                )
+            root = artifacts / self.spec.id if artifacts is not None and export is None else artifacts
+            output = root / uuid4().hex if root is not None else None
+            legacy = output if export is None else None
+            if legacy is not None:
+                legacy.mkdir(mode=0o700, parents=True)
+                print(f"Trial {trial}/{count}: {legacy}", flush=True)
+            with export.capture() if export is not None else nullcontext():
+                with (
+                    event_streams(legacy / "events", on_open=announce_stream) if legacy else nullcontext(),
+                    _capture_event_streams() if export is not None and output else nullcontext({}) as events,
+                ):
+                    judgement = await play_and_judge(
+                        self.spec,
+                        self.spec.target,
+                        on_played=partial(write_play_outputs, legacy) if legacy else None,
+                    )
+                if export is not None:
+                    export.stage(judgement, output, events)
             result = judgement.result
             collector._record_provenance(result, provenance | observed_provenance(judgement))
             if count > 1:
                 result.trial, result.trials = trial, count
             if output is not None:
                 result.artifact_dir = str(output)
-                write_judge_outputs(output, judgement)
+            if legacy is not None:
+                write_judge_outputs(legacy, judgement)
             if not result.success:
                 failures.append(f"Trial {trial}/{count}: {result.failure_summary()}")
         if failures and self.published_attempts is None and not self.config.getoption("--sim-gate"):

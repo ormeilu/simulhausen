@@ -12,6 +12,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext, supp
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING, Literal, LiteralString
@@ -29,8 +30,9 @@ __all__ = ["event_span", "event_streams"]
 
 @dataclass(frozen=True)
 class _Settings:
-    directory: Path
+    directory: Path | None
     on_open: Callable[[Path], None] | None
+    capture: dict[str, BytesIO] | None = None
 
 
 _settings: ContextVar[_Settings | None] = ContextVar("sim_event_settings", default=None)
@@ -42,6 +44,17 @@ def event_streams(directory: str | Path, *, on_open: Callable[[Path], None] | No
     token = _settings.set(_Settings(Path(directory), on_open))
     try:
         yield
+    finally:
+        _settings.reset(token)
+
+
+@contextmanager
+def _capture_event_streams() -> Generator[dict[str, BytesIO]]:
+    """Keep raw events off disk while the attempt's export policy discovers private values."""
+    streams: dict[str, BytesIO] = {}
+    token = _settings.set(_Settings(None, None, streams))
+    try:
+        yield streams
     finally:
         _settings.reset(token)
 
@@ -75,10 +88,15 @@ class _Stream:
             }
             if outcome:
                 event["outcome"] = outcome
+            data = (json.dumps(event, separators=(",", ":")) + "\n").encode()
+            in_memory = isinstance(self.sink, BytesIO)
+            if in_memory and self.sink.tell() + len(data) > 1024 * 1024:
+                raise _EventFileError("event capture exceeds the 1 MiB export limit")
             try:
-                self.sink.write((json.dumps(event, separators=(",", ":")) + "\n").encode())
-                self.sink.flush()
-                os.fsync(self.sink.fileno())
+                self.sink.write(data)
+                if not in_memory:
+                    self.sink.flush()
+                    os.fsync(self.sink.fileno())
             except OSError as exc:
                 raise _EventFileError("could not write the local event stream") from exc
             # Work detached by an adapter may outlive the scenario, including in another thread.
@@ -147,13 +165,30 @@ def _attempt_id() -> str | None:
     return stream.attempt_id if stream else None
 
 
+def _event_sink(path: Path | None, stream_id: str, capture: dict[str, BytesIO] | None) -> BinaryIO:
+    if path is None:
+        assert capture is not None
+        if len(capture) >= 8:
+            raise _EventFileError("event capture exceeds the eight stream export limit")
+        sink = BytesIO()
+        capture[stream_id] = sink
+        return sink
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path / f"{stream_id}.jsonl", os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_WRONLY, 0o600)
+    except OSError as exc:
+        raise _EventFileError(f"could not create a local event stream in {path}") from exc
+    return os.fdopen(fd, "wb")
+
+
 @contextmanager
 def _attempt(
     name: str, directory: str | Path | None = None, *, trial: int | None = None, source_id: str | None = None
 ) -> Generator[None]:
     settings = _settings.get()
     path = Path(directory) if directory is not None else settings.directory if settings else None
-    if path is None:
+    capture = settings.capture if settings else None
+    if path is None and capture is None:
         # A nested SDK call without recording must not borrow its caller's identity.
         token = _stream.set(None)
         try:
@@ -167,20 +202,15 @@ def _attempt(
     if source_id:
         with suppress(ValueError):
             attempt_id = str(uuid.UUID(source_id))
-    file = path / f"{stream_id}.jsonl"
-    try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(file, os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_WRONLY, 0o600)
-    except OSError as exc:
-        raise _EventFileError(f"could not create a local event stream in {path}") from exc
-    with os.fdopen(fd, "wb") as sink:
+    event_sink = _event_sink(path, stream_id, capture)
+    with nullcontext(event_sink) if path is None else event_sink as sink:
         stream = _Stream(sink, stream_id, attempt_id)
         stream_token = _stream.set(stream)
         parent_token = _parent.set(None)
         try:
             with _span("attempt", name, **({"trial": trial} if trial is not None else {})):
-                if settings and settings.on_open:
-                    settings.on_open(file)
+                if path is not None and settings and settings.on_open:
+                    settings.on_open(path / f"{stream_id}.jsonl")
                 yield
         finally:
             _parent.reset(parent_token)

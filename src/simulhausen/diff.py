@@ -405,20 +405,26 @@ class ReportDiff:
         incomplete = sum("unknown" in delta.basis.values() for delta in self.deltas)
         return f"Unknown provenance for {incomplete} matched case(s)." if incomplete else None
 
-    def _comment_lines(self) -> list[str]:
+    def _comment_lines(self, *, anonymous: bool = False, artifact_dirs: frozenset[str] = frozenset()) -> list[str]:
         lines = ["### Compared with baseline", "", self.summary()]
         if summary := self._basis_summary():
             lines.append(summary)
         deltas = [delta for outcome in _OUTCOMES[:-1] for delta in self.deltas if delta.outcome == outcome]
         if deltas:
             lines.append("")
-        for delta in deltas[:5]:
-            if delta.scenario_id:
+        for index, delta in enumerate(deltas[:5], 1):
+            if anonymous:
+                identifier = f"Case {index}"
+            elif delta.scenario_id:
                 identifier = " / ".join(_comment_id(value) for value in (delta.scenario_id, delta.source_id) if value)
             else:
                 node = delta.test_id.partition("[")[0] if delta.test_id else None
                 identifier = " / ".join(_comment_id(value) for value in (node, delta.name) if value)
-            attempt = _comment_attempt(delta.attempt_id, delta.artifact_dir)
+            attempt = _comment_attempt(
+                delta.attempt_id,
+                delta.artifact_dir if not anonymous or delta.artifact_dir in artifact_dirs else None,
+                opaque_only=anonymous,
+            )
             note = f". {delta.basis_note}." if delta.basis_note else ""
             lines.append(f"- {delta.outcome}: {identifier} · {delta._result_label()}{attempt}{note}")
         if len(deltas) > 5:

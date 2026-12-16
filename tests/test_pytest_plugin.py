@@ -1,4 +1,6 @@
 import json
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -9,7 +11,7 @@ from simulhausen import JudgeCall, ScenarioResult, collector
 from simulhausen.pytest_plugin import (
     pytest_runtest_protocol,
     pytest_sessionfinish,
-    pytest_terminal_summary,
+    pytest_simulation_summary,
     pytest_testnodedown,
 )
 from simulhausen.reporting import REPORT_MARKER, ScenarioRecord, serialize_records
@@ -64,10 +66,13 @@ def test_reports_and_terminal_summary(project: pytest.Pytester) -> None:
     result.assert_outcomes(passed=1, failed=1)
 
     out = result.stdout.str()
-    assert "Simulations: 1/2 passed (50%)" in out
-    assert "Summary: pass rate 50% (1 passed / 1 failed of 2 judged)" in out
-    assert "good scenario" in out
-    assert "fail(): no pong" in out
+    summary = out.split("1 passed in ")[-1]
+    assert "Attempts: 1 PASS, 1 FAIL, 0 WARN." in summary
+    assert "Rerun: pytest test_scenarios.py::test_bad_scenario" in summary
+    assert "Report: out/sim.md" in summary
+    assert "good scenario" not in summary
+    assert "fail(): no pong" in summary
+    assert summary.endswith("Simulations: FAIL · exit 1")
 
     payload = json.loads((project.path / "out/nested/sim.json").read_text(encoding="utf-8"))
     assert (payload["total"], payload["passed"], payload["failed"], payload["warned"]) == (2, 1, 1, 0)
@@ -160,7 +165,8 @@ def test_benchmark_mode_turns_failures_into_exit_code_zero(project: pytest.Pytes
 
     assert result.ret == pytest.ExitCode.OK
     result.assert_outcomes(passed=1, failed=1)
-    assert "Simulations: 1/2 passed (50%)" in result.stdout.str()
+    assert "Attempts: 1 PASS, 1 FAIL, 0 WARN." in result.stdout.str()
+    assert result.stdout.str().endswith("Benchmark (non-blocking) · exit 0")
     assert json.loads((project.path / "sim.json").read_text(encoding="utf-8"))["failed"] == 1
 
 
@@ -169,6 +175,7 @@ def test_benchmark_preserves_mixed_suite_failure(project: pytest.Pytester) -> No
     result = project.runpytest_subprocess("--sim-benchmark", "--sim-report=out.json")
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.assert_outcomes(passed=1, failed=2)
+    assert result.stdout.str().endswith("Benchmark (non-blocking) · exit 1")
     assert json.loads((project.path / "out.json").read_text())["failed"] == 1
 
 
@@ -384,16 +391,22 @@ def test_xdist_controller_ignores_workers_without_records(node: SimpleNamespace)
     assert collector.records == []
 
 
-def test_terminal_summary_prints_only_with_results(
-    pytester: pytest.Pytester, capsys: pytest.CaptureFixture[str]
-) -> None:
-    config = _config(pytester)
-    pytest_terminal_summary(object(), 0, config)
-    assert capsys.readouterr().out == ""
+def test_verbose_terminal_summary_includes_dialogue(project: pytest.Pytester) -> None:
+    result = project.runpytest_subprocess("-v", "test_scenarios.py::test_good_scenario")
+    result.assert_outcomes(passed=1)
+    out = result.stdout.str()
+    assert "good scenario" in out and "ping" in out and "pong" in out
+    assert out.endswith("Simulations: PASS · exit 0 · Attempts passed: 1")
 
-    _fill(("t.py::test_a", _result("shown")))
-    pytest_terminal_summary(object(), 0, config)
-    assert "shown" in capsys.readouterr().out
+
+@pytest.mark.parametrize("args", [("--no-summary",), ("-p", "no:terminal")])
+def test_disabled_terminal_summary_preserves_gate(project: pytest.Pytester, args: tuple[str, ...]) -> None:
+    _policy_suite(project)
+    project.makefile(".toml", strict="fail_below = 1")
+    result = project.runpytest_subprocess(*args, "--sim-gate=strict.toml", "--sim-report=r.json")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert "Suite gate" not in result.stdout.str()
+    assert json.loads((project.path / "r.json").read_text())["gate"]["status"] == "fail"
 
 
 def test_terminal_summary_is_silent_on_xdist_workers(
@@ -402,10 +415,29 @@ def test_terminal_summary_is_silent_on_xdist_workers(
     config = _config(pytester)
     _as_xdist_worker(config)
     _fill(("t.py::test_a", _result("shown")))
-
-    pytest_terminal_summary(object(), 0, config)
-
+    wrapper = pytest_simulation_summary(_session(config))
+    next(wrapper)
+    with pytest.raises(StopIteration):
+        wrapper.send(None)
     assert capsys.readouterr().out == ""
+
+
+def test_terminal_wrapper_quotes_the_selected_node_and_uses_the_final_exit(
+    pytester: pytest.Pytester, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pytester.makeini(INI)
+    config = pytester.parseconfigure("--sim-benchmark", "--sim-report-md=missing.md")
+    session = _session(config, pytest.ExitCode.TESTS_FAILED)
+    _fill(("t.py::test_a[order $1]", _result("refund", success=False)))
+    wrapper = pytest_simulation_summary(session)
+    next(wrapper)
+    session.exitstatus = pytest.ExitCode.OK
+    with pytest.raises(StopIteration):
+        wrapper.send(None)
+    out = capsys.readouterr().out
+    assert "pytest 't.py::test_a[order $1]'" in out
+    assert "missing.md" not in out
+    assert out.endswith("Benchmark (non-blocking) · exit 0\n")
 
 
 def test_runtest_protocol_ties_results_to_the_test_and_drops_earlier_attempts(pytester: pytest.Pytester) -> None:
@@ -513,11 +545,15 @@ def test_gate_warn_is_green_and_all_reports_show_the_policy(project: pytest.Pyte
         0.5,
     )
     assert gate["reasons"] == ["Ordinary pass rate below warn_below"]
-    for report in (result.stdout.str(), (project.path / "r.md").read_text()):
-        assert "Suite gate: WARN" in report
-        assert "Ordinary pass rate below warn_below" in report
-        assert "Verification: 2/2" in report
-        assert "trial_pass_rate=1" in report
+    markdown = (project.path / "r.md").read_text()
+    assert "Suite gate: WARN" in markdown
+    assert "Ordinary pass rate below warn_below" in markdown
+    assert "Verification: 2/2" in markdown
+    assert "trial_pass_rate=1" in markdown
+    out = result.stdout.str()
+    assert "Ordinary cases: 1/2 passed (minimum 100%)" in out
+    assert out.index("2 passed in") < out.index("Suite gate: WARN")
+    assert out.endswith("Suite gate: WARN · exit 0")
     comment = (project.path / "ci/comment.md").read_text()
     assert "Suite gate: WARN" in comment and "bad scenario" in comment and "pong" not in comment
     strict = project.runpytest_subprocess()
@@ -566,7 +602,11 @@ def test_pytest_locale_reaches_reports_and_baseline_comment(
     result.assert_outcomes(passed=2)
     terminal = result.stdout.str()
     assert "Проверка набора: WARN" in terminal
-    assert "Симуляции: успешно 1/2 (50%)" in terminal
+    assert "Попытки: 1 PASS, 1 FAIL, 0 WARN." in terminal
+    assert terminal.count("Проверка набора: WARN") == 1
+    assert terminal.endswith("Проверка набора: WARN · код выхода 0")
+    assert ("bad scenario" in terminal) != with_export_policy
+    assert ("no pong" in terminal) != with_export_policy
     markdown = (project.path / "r.md").read_text(encoding="utf-8")
     assert "Обзор сценариев" in markdown
     assert "Доля успешных обычных сценариев ниже warn_below" in markdown
@@ -576,7 +616,7 @@ def test_pytest_locale_reaches_reports_and_baseline_comment(
     assert "### Сравнение с базовым запуском" in comment  # noqa: RUF001
     assert "Новые" in comment
     assert "pong" not in comment
-    assert ("<code>bad scenario</code>" not in comment) == with_export_policy
+    assert ("bad scenario" not in comment) == with_export_policy
     payload = json.loads((project.path / "r.json").read_text(encoding="utf-8"))
     assert payload["gate"]["status"] == "warn"
     assert payload["gate"]["reasons"] == ["Ordinary pass rate below warn_below"]
@@ -592,7 +632,54 @@ def test_gate_keeps_an_independent_assertion_on_the_same_failed_scenario(project
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     gate = json.loads((project.path / "r.json").read_text())["gate"]
     assert (gate["status"], gate["pytest_exit_code_before_gate"]) == ("warn", 1)
-    assert "Pytest exit code before gate: 1" in result.stdout.str()
+    assert result.stdout.str().endswith("pytest failed · Suite gate: WARN · exit 1")
+
+
+def test_independent_failure_leads_the_final_line_even_when_gate_passes(project: pytest.Pytester) -> None:
+    _policy_suite(project)
+    project.makepyfile(test_unit="def test_unit(): assert False")
+    result = project.runpytest_subprocess(
+        "--sim-gate=gate.toml",
+        "-q",
+        "test_scenarios.py::test_good_scenario",
+        "test_unit.py",
+        "--sim-report-comment=comment.md",
+        "--sim-report-md=report.md",
+    )
+    result.assert_outcomes(passed=1, failed=1)
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    assert result.stdout.str().endswith("pytest failed · Suite gate: PASS · exit 1")
+    for path in ("comment.md", "report.md"):
+        assert (project.path / path).read_text().splitlines()[1] == "## pytest failed · Suite gate: PASS"
+
+
+@pytest.mark.parametrize("gated", [False, True])
+def test_refund_summary_at_80_columns(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, gated: bool) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    pytester.makeini("[pytest]\npythonpath = .")
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    for name in ("refund_agent.py", "refund-gate.toml"):
+        shutil.copyfile(examples / name, pytester.path / name)
+    spec = (examples / "refund-once.toml").read_text()
+    (pytester.path / "refund-once.toml").write_text(
+        spec.replace("scripted = true", "scripted = true, allow_duplicate = true")
+    )
+    args = ["--sim-gate=refund-gate.toml", "--sim-trials=5"] if gated else []
+    run = pytester.runpytest_subprocess("-q", "refund-once.toml", "--sim-report=out.json", *args)
+    assert run.ret == pytest.ExitCode.TESTS_FAILED
+    out = run.stdout.str()
+    assert out.count("Order 1042 has a duplicate refund.") == 1
+    assert "Expected items: 1 · Observed: 2" in out
+    assert "4900" not in out
+    assert "Rerun: pytest refund-once.toml::refund-once" in out
+    assert "Report: out.json" in out
+    count = "1 passed in" if gated else "1 failed in"
+    assert out.index(count) < out.index("Order 1042")
+    assert out.endswith("Suite gate: FAIL · exit 1" if gated else "Simulations: FAIL · exit 1")
+    if gated:
+        assert out.count("Trial ") == 1 and "Trial 1/5: FAIL" in out
+        assert out.count("Attempts: 0 PASS, 5 FAIL, 0 WARN.") == 1
+        assert len(out.splitlines()) <= 14
 
 
 def test_gate_tracks_skipped_deselected_and_deleted_expected_cases(pytester: pytest.Pytester) -> None:
@@ -708,6 +795,9 @@ def test_gate_outage_is_unverified_and_does_not_count_as_product_failure(project
     assert (offline["status"], offline["warned"], offline["failed"]) == ("unverified", 3, 0)
     attempts = [attempt for attempt in payload["scenarios"] if attempt["name"] == "offline"]
     assert len(attempts) == 3
+    out = result.stdout.str()
+    assert "Trial 1/3: WARN" in out and "Error (harness)" in out
+    assert out.endswith("Suite gate: FAIL · exit 1")
     assert all(attempt["harness_error"] and "judge unavailable" in attempt["failure_reason"] for attempt in attempts)
 
 

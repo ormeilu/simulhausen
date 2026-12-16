@@ -548,9 +548,10 @@ falls back to `configure(trials=...)` and `--sim-trials N`, which start at 3. `c
 at a time; keep it at 1 when the agent or its clients are process-wide singletons. With a cache key every trial
 has its own entries, so a rerun replays each trial as it went.
 
-Each trial is a scenario of its own in the reports (`refund: duplicated charge (trial 2/5)`), and the markdown,
-console and JSON reports add a reliability table: trials, PASS, FAIL, WARN, pass rate and pass^k per scenario,
-with flaky scenarios marked.
+The terminal and review comment group trials by pytest node and scenario name. They show a
+representative failure even when enough other trials passed to meet the threshold. Markdown and
+JSON keep every attempt. Use the reliability section in Markdown or `pytest -v` for the pass
+rate, pass^k and flaky scenarios.
 
 ## Red teaming
 
@@ -698,9 +699,14 @@ for scenario in report["scenarios"]:
 ```
 
 Benchmark mode is for CI jobs that publish scenario failures as a report. A failed test call is eligible
-only when that test recorded an unsuccessful scenario. Unit-test failures and setup or teardown errors still fail CI. After any run with
-simulations, a rich table with every scenario, its verdicts, tools and dialogue is printed. With
-`pytest-rerunfailures` only the last attempt is reported.
+only when that test recorded an unsuccessful scenario. Unit-test failures and setup or teardown errors still fail CI.
+
+The simulation summary follows pytest's item count. It shows the affected cases, a failed check
+or an explanation of what could not be verified, and the report path when available. The final
+line gives the decision and process exit code. The suggested pytest command reruns the affected
+test without the full suite's inventory policy. Use `-v` to see passing cases, verdicts, tools
+and dialogue. With `pytest-rerunfailures`, plain reports keep the last run of the test.
+Suite policies retain earlier attempts so a rerun cannot hide a critical failure.
 
 ### Enforcing a release policy
 
@@ -834,9 +840,76 @@ latency baseline.
 
 ### Reports in pull requests
 
+Use `--sim-report-comment=reports/comment.md` for a GitHub or GitLab review note. A single
+problem leads with its scenario name, decision and diagnosis. With several problems,
+critical cases come first. The note can include a snapshot diagnosis supplied
+by the scenario author. Keep identifiers and these diagnoses safe for the review audience.
+By default the compact note leaves out dialogue, judge explanations and raw exceptions.
+
+Archive `--sim-report-md=reports/report.md` for investigation. It shows an example of each
+problem up front. Expand the attempt for the full transcript, all checks and per-request timings.
+Pass rates exclude WARN attempts. When no attempt was judged the rate is unavailable.
+
 Detailed reports show a short result for matching snapshots. When a snapshot differs, the report
 shows the changed fields, missing items or extra records. For example, a second refund shows the
 expected and observed counts and the duplicate record. The JSON artifacts retain the full values.
+
+#### Reviewing a failed FAQ answer
+
+For a failed exchange with one user question and one agent reply, the detailed report shows
+the question, the reply and the failed criteria together. You can also supply the answer
+reviewers should consult. Pass this keyword to `sim.run` or `sim.run_trials`:
+
+```python
+answer_reference=sim.AnswerReference(
+    answer="Allow up to ten business days after the refund is approved.",
+    source="Billing FAQ, section 4.2",
+)
+```
+
+In a TOML scenario, put the equivalent field beside `name` and `description`:
+
+```toml
+answer_reference = { answer = "Allow up to ten business days after approval.", source = "Billing FAQ §4.2" }
+```
+
+The reference is for human review only. It stays out of the model prompts, grading,
+response cache and JSON result report. Put the actual requirement in the grading criteria.
+For multi-turn conversations, inspect the transcript to identify the relevant turn.
+
+For **reviewers allowed to read both runs**, opt in to sharing text in the compact comment:
+
+```sh
+uv run pytest -m simulation --sim-report-baseline=reports/main.json \
+  --sim-report-md=reports/report.md --sim-report-comment=reports/comment.md \
+  --sim-report-comment-answers
+```
+
+This can publish the question, both replies, a judge explanation and the reference with its
+source. A short exchange appears directly in the note. Long answers, references and technical
+details expand on demand. Collapsed sections are visible to anyone who can read the comment. The Python option
+is `to_comment(..., include_answers=True)`. A pytest export policy disables these cards in
+both Markdown outputs, even with the flag. See [evidence exports](docs/evidence-exports.md).
+
+The baseline column requires a passing attempt for the same case and exact question. If a
+recorded comparison condition changed, only the current reply appears. Unknown conditions
+are flagged. Bold text marks local edits in similar replies. Without a baseline, omit
+`--sim-report-baseline`. For a standalone JSON comparison, add `--comment-answers` to
+`simulhausen report diff BASE.json HEAD.json --comment comment.md` to share recorded
+questions and replies. That command has no access to the author reference.
+
+#### Fitting and publishing a comment
+
+Pytest automatically chooses between two layouts. The byte limit includes collapsed
+sections, the hidden marker, formatting, notices and links.
+
+- **Fits.** All review cases and their permitted details are included. Cases after the
+  first five are collapsed. The export policy and answer-sharing settings still apply.
+- **Too large.** The digest keeps the decision and up to five prioritized cases, with
+  explanations where space permits. It marks the note as shortened and counts omitted
+  cases. Archive `--sim-report-md` under `CI_PROJECT_DIR` for a direct GitLab artifact
+  link. Otherwise the note can link to the current CI job. The Python API accepts
+  `to_comment(..., full_report_url=...)`. A very small budget can leave out the link.
 
 To post the **detailed report** with the dialogue and criterion results, first generate
 `--sim-report-md=reports/report.md` and archive that file. Prepare a separate copy for the comment:
@@ -854,32 +927,22 @@ path in the job artifacts. Pass `--locale ru` for a Russian notice.
 The detailed comment contains the evidence in its input, so use the report produced with your
 `--sim-export-policy` when sharing filtered evidence.
 
-Use `--sim-report-comment` to generate a short GitHub or GitLab comment with a decision, counts and
-case identifiers. Set `--sim-report-comment-max-bytes=N` to override its byte budget; for a standalone
+Set `--sim-report-comment-max-bytes=N` to override the compact note's byte budget. For a standalone
 comparison use `simulhausen report diff BASE.json HEAD.json --comment comment.md --comment-max-bytes N`.
 Detailed and compact comments default to 900,000 bytes in GitLab CI (`GITLAB_CI=true`) and 60,000
 bytes elsewhere, including GitHub Actions. The minimum explicit budget is 256 UTF-8 bytes.
 Keep the full Markdown (`--sim-report-md`), JSON and attempt directories in CI artifacts
 when the team needs the dialogue or database evidence. Both Markdown formats use the hidden
-`<!-- simulhausen-report -->` marker. The full report has a headline such as
-`🟡 88% ▓▓▓▓▓▓▓▓▓░ · PASS 154 / FAIL 21`. The emoji follows the pass rate (🟢 from 90% with no WARN, 🟡 from
-75%, 🔴 below), since one failure out of 175 is noise, not a regression. The bar shows passed, not verified and
-failed scenarios out of all of them. On GitHub Actions, give the trusted job `pull-requests: write`
-permission and publish the comment even when the gate exits nonzero:
+`<!-- simulhausen-report -->` marker. Match the marker and the bot's identity when updating
+an existing comment.
 
-```yaml
-- run: uv run pytest -m simulation --sim-benchmark --sim-report-comment reports/simulations.md
-- if: always() && github.event_name == 'pull_request' && hashFiles('reports/simulations.md') != ''
-  run: gh pr comment ${{ github.event.pull_request.number }} --body-file reports/simulations.md
-  env:
-    GH_TOKEN: ${{ github.token }}
-```
-
-This repository's refund job publishes one compact comment on same-repository pull requests.
-A later run updates the bot's existing comment. When the single refund attempt has an uploaded
-artifact, the comment includes its attempt ID and download link. Fork pull requests retain the
-job summary and the artifact. The comment job has no checkout and only needs permission to write
-to the pull request.
+The [GitHub Actions refund job](.github/workflows/ci.yml) publishes one compact comment on
+same-repository pull requests, even when the gate fails. Subsequent runs update that comment.
+It links to the uploaded archive with the full report and attempt files. Set the repository
+variable `SIM_REPORT_LOCALE` to `ru` for Russian reports and download links. The default is `en`.
+Fork pull requests
+retain the job summary and artifact. The trusted comment job has no checkout and uses
+`pull-requests: write`.
 
 The report links the CI job when `CI_JOB_URL` (GitLab) or the `GITHUB_*` run variables are set.
 On GitLab, if you archive the directory written by `--sim-artifacts` under `CI_PROJECT_DIR`,
@@ -907,7 +970,7 @@ refund-scenarios:
         set -- --sim-report-baseline=reports/baseline.json
       fi
       uv run pytest examples/refund-once.toml --sim-gate=examples/refund-gate.toml \
-        --sim-report=reports/result.json --sim-artifacts=reports/attempts \
+        --sim-report=reports/result.json --sim-report-md=reports/report.md --sim-artifacts=reports/attempts \
         --sim-report-comment=reports/comment.md "$@"
   after_script:
     - if test -s reports/comment.md; then glab mr note create "$CI_MERGE_REQUEST_IID" < reports/comment.md; fi

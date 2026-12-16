@@ -4,7 +4,19 @@ from string import Formatter
 
 import pytest
 
-from simulhausen import _comment_budget, _snapshot_report, _timing_report, cli, diff, report_fit, reporting
+from simulhausen import (
+    _answer_card,
+    _comment_budget,
+    _console_report,
+    _snapshot_report,
+    _timing_report,
+    cli,
+    diff,
+    pytest_files,
+    pytest_plugin,
+    report_fit,
+    reporting,
+)
 from simulhausen._report_locale import _RUSSIAN, ReportMessages
 from simulhausen.harbor import judge, transcript
 
@@ -40,9 +52,13 @@ def test_catalog_covers_report_messages_and_keeps_interpolation_fields() -> None
     for module in (
         reporting,
         diff,
+        pytest_files,
+        pytest_plugin,
         judge,
         transcript,
         report_fit,
+        _answer_card,
+        _console_report,
         _comment_budget,
         _snapshot_report,
         _timing_report,
@@ -73,3 +89,17 @@ def test_programmatic_reports_reject_unsupported_locale() -> None:
     with pytest.raises(ValueError, match="unsupported report locale"):
         diff.diff_reports({}, {}).to_text(locale="de")
     assert ReportMessages("ru").text("Custom evidence {payload}") == "Custom evidence {payload}"
+
+
+@pytest.mark.parametrize(
+    ("locale", "label"), [("en", "Download report and attempt files"), ("ru", "Скачать отчёт и файлы попыток")]
+)
+def test_archive_link_uses_the_comment_locale_and_byte_budget(locale: str, label: str) -> None:
+    body = reporting.REPORT_MARKER + "\n" + "💬" * 70 + "\n"
+    url = "https://ci.example/artifacts/123"
+    expected = f"{body}\n[{label}](<{url}>)\n"
+    limit = len(expected.encode())
+    assert reporting.with_artifact_link(body, url, locale=locale, max_bytes=limit) == expected
+    assert reporting.with_artifact_link(body, url, locale=locale, max_bytes=limit - 1) == body
+    assert reporting.with_artifact_link(body, "", locale=locale) == body
+    assert reporting.with_artifact_link(body, "file:///tmp/report", locale=locale) == body

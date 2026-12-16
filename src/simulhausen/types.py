@@ -25,6 +25,7 @@ __all__ = [
     "AgentReturnTypes",
     "AgentRole",
     "AgentTurn",
+    "AnswerReference",
     "CriterionStatus",
     "CriterionVerdict",
     "JudgeCall",
@@ -808,6 +809,15 @@ class ScenarioStatus(StrEnum):
     WARN = "warn"
 
 
+class AnswerReference(BaseModel):
+    """Author-supplied answer and optional source for human readers of a report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    answer: str = Field(min_length=1, pattern=r"\S")
+    source: str | None = Field(default=None, min_length=1, pattern=r"\S")
+
+
 type SnapshotReportText = str | dict[Literal["en", "ru"], str]
 
 
@@ -881,6 +891,7 @@ class ScenarioResult:
     target_calls: list[TargetCallTiming] = field(default_factory=list)
     target_measurement_id: str | None = None
     target_calls_replayed: bool = False
+    answer_reference: AnswerReference | None = field(default=None, repr=False, compare=False)
 
     @property
     def status(self) -> ScenarioStatus:

@@ -53,15 +53,36 @@ class CommentBudget:
             return ""
 
         kept: list[str] = []
+        choices: list[tuple[str, ...]] = []
 
         def block(lines: list[str]) -> str:
             remaining = total - len(lines)
             tail = ["- " + omitted(remaining)] if remaining else []
             return "\n" + "\n".join([*lines, *tail]) + "\n"
 
+        # Try all rows first, including those beyond the digest's five-case preview.
+        complete = []
+        size = 1
         for variants in rows:
+            size += len(variants[0].encode("utf-8")) + 1
+            if len(choices) < MAX_COMMENT_CASES:
+                choices.append(variants)
+            if size > self._remaining and len(choices) >= min(total, MAX_COMMENT_CASES):
+                break
+            complete.append(variants[0])
+        if len(complete) == total:
+            return self.take(block(complete))
+
+        # A long answer for the first case must not crowd out the next four diagnoses.
+        candidates, choices = choices, []
+        for variants in candidates:
+            shortest = min(variants, key=lambda row: len(row.encode("utf-8")))
+            if len(block([*kept, shortest]).encode("utf-8")) <= self._remaining:
+                kept.append(shortest)
+                choices.append(variants)
+        for index, variants in enumerate(choices):
             for row in variants:
-                if len(block([*kept, row]).encode("utf-8")) <= self._remaining:
-                    kept.append(row)
+                kept[index] = row
+                if len(block(kept).encode("utf-8")) <= self._remaining:
                     break
         return self.take(block(kept))

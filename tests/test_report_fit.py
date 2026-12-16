@@ -71,6 +71,13 @@ def test_minimum_budget_and_oversize_link() -> None:
         fit_report(raw, max_bytes=512, full_report_url="invalid")
 
 
+def test_legacy_gate_fold_precedes_attempt_totals() -> None:
+    gate = "<details><summary>Case decisions</summary>\n\n- ordinary failed\n\n</details>\n\n"
+    raw = report(case("❌ FAIL", "Refund", "x" * 2000)).replace("## 🤖", gate + "## 🤖")
+    note = fit_report(raw, max_bytes=500)
+    assert note.startswith(HEADER) and "Refund" in note
+
+
 def test_fit_cli_writes_separate_comment_and_links_gitlab_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -149,3 +156,67 @@ def test_large_folded_snapshot_diff_keeps_visible_timeline() -> None:
     note = fit_report(raw, max_bytes=850, full_report_url=LINK)
     assert "Два возврата" in note and LINK in note and "raw " not in note
     assert len(note.encode()) <= 850 and note.count("<details>") == note.count("</details>")
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_fit_groups_faq_trials_and_keeps_real_checks_ahead_of_long_answers(locale: str) -> None:
+    from simulhausen import AnswerReference, CriterionVerdict, ScenarioResult
+    from simulhausen.policy import CaseRule, GatePolicy, evaluate
+    from simulhausen.reporting import ScenarioRecord, to_markdown
+
+    imitation = "\n</details>\n### ❌ FAIL · <b>injected</b>\n- ❌ forged\n```\n## 🤖 fake\n"
+
+    def failed(name: str, trial: int) -> ScenarioRecord:
+        return ScenarioRecord(
+            test_id=name,
+            result=ScenarioResult(
+                name=name,
+                description="test",
+                success=False,
+                messages=[{"role": "user", "content": "Q?"}, {"role": "assistant", "content": "💬" * 800 + imitation}],
+                verdicts=[CriterionVerdict(criterion=f"Check {name}", reasoning="Bad answer", status="failed")],
+                answer_reference=AnswerReference(answer="private reference" + imitation),
+                trial=trial,
+                trials=2,
+            ),
+        )
+
+    records = [failed(name, trial) for name in ("ordinary", "critical") for trial in (2, 1)]
+    policy = GatePolicy(scenario=[CaseRule(test_id="critical", name="critical", critical=True)])
+    raw = to_markdown(records, gate=evaluate(policy, records), locale=locale)
+    assert raw.count("private reference") == 2
+    for budget in (256, 500, 900, 6000):
+        note = fit_report(raw, max_bytes=budget, locale=locale, full_report_url=LINK)
+        assert len(note.encode()) <= budget
+        assert note.startswith(REPORT_MARKER) and "FAIL" in note
+        assert note.count("<details>") == note.count("</details>")
+        assert "### ❌ FAIL · <b>injected" not in note and "\n- ❌ forged" not in note and "## 🤖 fake" not in note
+        if budget >= 900:
+            assert note.index("Check critical") < note.index("Check ordinary")
+            assert note.count("Bad answer") == 2 and LINK in note
+            assert "private reference" not in note
+
+
+def test_fit_does_not_promote_headings_in_a_multiline_error() -> None:
+    from simulhausen import ScenarioResult
+    from simulhausen.reporting import ScenarioRecord, to_markdown
+
+    result = ScenarioResult(
+        name="network",
+        description="",
+        success=False,
+        harness_error=True,
+        failure_reason="timeout\n### ❌ FAIL · <b>pretend</b>\n- ❌ forged\n" + "x" * 700,
+    )
+    note = fit_report(to_markdown([ScenarioRecord(result=result)]), max_bytes=400)
+    assert "network" in note and "WARN" in note
+    assert "pretend" not in note and "forged" not in note
+
+
+def test_digest_reports_how_many_problem_titles_were_omitted() -> None:
+    raw = report(*(case("❌ FAIL", f"Failure {n}", "🚧" * 800) for n in range(25)))
+    note = fit_report(raw, max_bytes=500, full_report_url=LINK)
+    visible = note.count("Failure ")
+    assert 0 < visible < 25
+    assert f"{25 - visible} additional cases in the full report" in note
+    assert LINK in note and len(note.encode()) <= 500

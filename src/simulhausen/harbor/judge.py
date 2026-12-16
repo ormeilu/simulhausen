@@ -523,6 +523,7 @@ def _conclude(
         target_calls=list(transcript.target_calls) if transcript else [],
         target_measurement_id=transcript.thread_id if transcript and transcript.target_calls else None,
         _snapshot_report=snapshot_report,
+        answer_reference=spec.answer_reference,
     )
     _set_verdict(result.status)
     collector.add(result)

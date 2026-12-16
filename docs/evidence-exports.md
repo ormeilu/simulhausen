@@ -42,7 +42,11 @@ With a policy, pytest filters these outputs:
 - `--sim-report` with or without `--sim-report-evidence`.
 - `--sim-report-md` and `--sim-report-comment`. The compact note uses numbered
   cases and status counts. It can link to the current job and filtered attempt
-  directories on GitLab.
+  directories on GitLab. An export policy disables FAQ answer cards and author
+  references in both Markdown outputs, including with `--sim-report-comment-answers`.
+  The detailed report still includes dialogue unless the policy omits it.
+- The simulation summary in the terminal uses anonymous counts and statuses,
+  even with `-v`. Other pytest output and application logs can contain private data.
 - `--sim-artifacts` for declarative attempts. Each completed bundle can contain
   a transcript, trajectory, combined Markdown, result, reward and event
   streams. Pytest inspects the full session across xdist workers before

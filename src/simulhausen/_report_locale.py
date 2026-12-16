@@ -12,6 +12,10 @@ from string import Formatter
 REPORT_LOCALES = ("en", "ru")
 
 _RUSSIAN = {
+    "Pass rate unavailable. No attempts were judged.": "Доля успешных попыток неизвестна. Ни одна попытка не оценена.",
+    "Case decision: {status} ({reason})": "Решение по сценарию: {status} ({reason})",
+    "Required pass rate: {rate:g}%": "Порог успешных попыток: {rate:g}%",
+    "Reply times do not affect the suite gate.": "Время ответа не влияет на решение по набору.",
     "Response times come from the original recording.": "Время ответа взято из исходной записи.",
     "Target response times": "Время ответа тестируемых агентов",
     "Request {index} · {participant} · full reply in {ms:.3f} ms": (
@@ -27,6 +31,17 @@ _RUSSIAN = {
     "Full report": "Полный отчёт",
     "See the full report in the job artifacts.": "Полный отчёт доступен в артефактах CI.",
     # Shared labels and gate decisions.
+    "Missing attempts: {count}": "Пропущено попыток: {count}",
+    "Trial {trial}/{total}: {status}": "Попытка {trial}/{total}: {status}",
+    "Attempt: {status}": "Попытка: {status}",
+    "Rerun: {command}": "Повторить: {command}",
+    "Report: {path}": "Отчёт: {path}",
+    "Artifacts: {path}": "Артефакты: {path}",
+    "Benchmark (non-blocking)": "Замер без проверки порогов",
+    "Simulations: {status}": "Симуляции: {status}",
+    "pytest failed": "Ошибка pytest",
+    "exit {code}": "код выхода {code}",
+    "Attempts passed: {count}": "Успешных попыток: {count}",
     "Simulations": "Симуляции",
     "Scenario": "Сценарий",
     "Status": "Статус",
@@ -34,7 +49,6 @@ _RUSSIAN = {
     "Turns": "Реплики",
     "Time": "Время",
     "Tools (in order)": "Инструменты по порядку",
-    "Criteria and judge verdicts": "Критерии и оценки судьи",
     "Dialogue": "Диалог",
     "Summary": "Итоги",
     "Pass rate": "Доля успешных",
@@ -97,22 +111,8 @@ _RUSSIAN = {
     "{total:,} tokens ({input:,} in / {output:,} out)": "{total:,} ток. (вход: {input:,} / выход: {output:,})",
     "{count} model request(s)": "запросов к модели: {count}",
     "{seconds:.1f}s": "{seconds:.1f} с",
-    "Simulations: {passed}/{judged} passed ({rate:.0f}%)": "Симуляции: успешно {passed}/{judged} ({rate:.0f}%)",
     "judge score {score}/10 (threshold {threshold})": "оценка судьи {score}/10 (порог {threshold})",
     "{score}/10 (threshold {threshold})": "{score}/10 (порог {threshold})",
-    "[bold]Summary:[/bold] pass rate {rate:.0f}% "
-    "([green]{passed} passed[/green] / [red]{failed} failed[/red] of {judged} judged); "
-    "[yellow]{warned} not verified (WARN)[/yellow] of {total} total; "
-    "criteria {criteria_passed}/{criteria_total} passed ({inconclusive} inconclusive); "
-    "turns {turns}; tool calls {calls} ({tools} unique); script/runtime errors {errors}; "
-    "time {time:.1f}s (agent {agent:.1f}s, judge {judge:.1f}s, simulator {simulator:.1f}s)": (
-        "[bold]Итоги:[/bold] доля успешных — {rate:.0f}% "
-        "([green]{passed} успешно[/green] / [red]{failed} не пройдено[/red] из {judged} оценённых); "
-        "[yellow]не проверено: {warned} (WARN)[/yellow] из {total}; "
-        "критерии: соблюдено {criteria_passed}/{criteria_total} (без оценки: {inconclusive}); "
-        "реплик: {turns}; вызовов инструментов: {calls} (разных инструментов: {tools}); ошибок выполнения: {errors}; "
-        "время: {time:.1f} с (агент {agent:.1f} с, судья {judge:.1f} с, симулятор {simulator:.1f} с)"
-    ),
     "agent usage {usage}": "расход ресурсов агента: {usage}",
     "Reliability over trials ({flaky} flaky)": "Стабильность по попыткам (нестабильных сценариев: {flaky})",
     "Reliability over trials": "Стабильность по попыткам",
@@ -122,11 +122,35 @@ _RUSSIAN = {
     "Harness failure (WARN, not an agent failure)": "Сбой системы тестирования (WARN, результат агента не оценён)",
     "Script/runtime error": "Ошибка скрипта или выполнения",
     "attempt {identifier}": "попытка {identifier}",
-    "Verified {verified}/{total} cases (minimum {minimum:g}). Ordinary scenarios passed {passed}/{ordinary} "
-    "(FAIL below {fail:g}, WARN below {warn:g}).": (
-        "Проверено сценариев: {verified}/{total} (минимум {minimum:g}). "
-        "Обычные сценарии: успешно {passed}/{ordinary} (FAIL ниже {fail:g}, WARN ниже {warn:g})."
+    "Question": "Вопрос",
+    "Agent reply": "Ответ агента",
+    "Reference answer": "Эталонный ответ",
+    "Source": "Источник",
+    "Empty reply": "Пустой ответ",
+    "Baseline answer (PASS)": "Прошлый ответ (PASS)",
+    "Current answer (FAIL)": "Ответ сейчас (FAIL)",
+    "Review answer": "Разобрать ответ",
+    "Open CI job": "Открыть задание CI",
+    "Download report and attempt files": "Скачать отчёт и файлы попыток",
+    "Successful attempts: {before} → {after}": "Успешные попытки: {before} → {after}",
+    "More cases ({count})": "Остальные сценарии ({count})",
+    "Shortened report": "Отчёт сокращён",
+    "Run details": "Подробности запуска",
+    "Run details · comparison conditions changed": "Подробности запуска · условия проверки изменились",
+    "Run details · comparison conditions incomplete": "Подробности запуска · не все условия проверки известны",
+    "Simulation events: {path}": "События симуляции: {path}",
+    "Still failing": "По-прежнему не проходит",
+    "Mixed results": "Нестабильный результат",
+    "Trial {number} of {total}": "Попытка {number} из {total}",
+    "Passed {passed}/{judged} (minimum {minimum:g}%)": "Успешно {passed}/{judged} (порог {minimum:g}%)",
+    "Verified {verified}/{total} cases (minimum {minimum:g}%)": (
+        "Проверено сценариев: {verified}/{total} (порог {minimum:g}%)"
     ),
+    "Ordinary cases: {passed}/{total} passed (minimum {minimum:g}%)": (
+        "Обычные сценарии: успешно {passed}/{total} (порог {minimum:g}%)"
+    ),
+    "Cases passed: {count}": "Пройдено сценариев: {count}",
+    "View attempt": "Открыть попытку",
     "Simulation results": "Результаты симуляций",
     "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.": "Попытки: {passed} PASS, {failed} FAIL, {warned} WARN.",
     "{count} additional cases in the full report": "Другие сценарии в полном отчёте: {count}",

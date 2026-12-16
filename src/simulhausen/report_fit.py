@@ -15,6 +15,7 @@ from simulhausen.reporting import REPORT_MARKER
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CASE = re.compile(r"^<summary>(✅ PASS|❌ FAIL|⚠️ WARN) \(")
+_PROBLEM = re.compile(r"^### (❌ FAIL|⚠️ [^·]+) · <b>")
 
 
 @dataclass(frozen=True)
@@ -25,9 +26,11 @@ class _Case:
     title: str
 
 
-def _case_blocks(lines: list[str]) -> list[_Case]:
-    """Collect complete scenario blocks, ignoring Markdown fences and nested evidence folds."""
+def _case_blocks(lines: list[str]) -> tuple[list[_Case], list[_Case]]:
+    """Collect complete disclosures and visible problem sections outside the evidence."""
     cases = []
+    problems = []
+    problem = None
     opened: list[int] = []
     fence = ""
     in_pre = False
@@ -46,14 +49,22 @@ def _case_blocks(lines: list[str]) -> list[_Case]:
         if fence:
             continue
         has_summary = i + 1 < len(lines) and lines[i + 1].startswith("<summary>")
-        if (text == "<details>" and has_summary) or text.startswith("<details><summary>"):
+        disclosure = (text == "<details>" and has_summary) or text.startswith("<details><summary>")
+        if not opened and (disclosure or text.startswith("### ")):
+            if problem is not None:
+                start, status, title = problem
+                problems.append(_Case(start, i, status, title))
+                problem = None
+            if match := _PROBLEM.match(text):
+                problem = (i, match[1], text[4:])
+        if disclosure:
             opened.append(i)
         elif text == "</details>" and opened:
             start = opened.pop()
             title = lines[start + 1].strip()
-            if len(opened) == 1 and (m := _CASE.match(title)) and title.endswith("</summary>"):
+            if len(opened) <= 1 and (m := _CASE.match(title)) and title.endswith("</summary>"):
                 cases.append(_Case(start, i + 1, m[1], title[len("<summary>") : -len("</summary>")]))
-    return cases if not opened and not fence else []
+    return (cases, problems) if not opened and not fence and not in_pre else ([], [])
 
 
 def _timeline_excerpt(lines: list[str], case: _Case, headings: set[str]) -> str:
@@ -71,6 +82,21 @@ def _timeline_excerpt(lines: list[str], case: _Case, headings: set[str]) -> str:
         if stop > first:
             return "".join([*lines[case.start : case.start + 2], "\n", *lines[index:stop]]) + "\n</details>\n\n"
     return ""
+
+
+def _problem_checks(lines: list[str], case: _Case) -> str:
+    """Keep the failed checks even when the question or reply alone exceeds the budget."""
+    checks = []
+    in_error = False
+    for line in lines[case.start + 1 : case.end]:
+        if in_error or line.startswith("<pre><code>"):
+            in_error = not line.rstrip().endswith("</code></pre>")
+            continue
+        if line.startswith(("- ❌ ", "- ❔ ")) or (checks and line.startswith(("  — ", "  - "))):
+            checks.append(line)
+    if not checks:
+        return ""
+    return lines[case.start] + "\n" + "".join(checks) + "\n"
 
 
 def _without_dialogue(lines: list[str], case: _Case) -> str:
@@ -118,7 +144,7 @@ def fit_report(body: str, *, max_bytes: int | None = None, full_report_url: str 
     else:
         tail += msg("See the full report in the job artifacts.") + "\n"
 
-    cases = _case_blocks(lines)
+    cases, problems = _case_blocks(lines)
     without_passed = []
     pos = 0
     for case in cases:
@@ -145,19 +171,45 @@ def fit_report(body: str, *, max_bytes: int | None = None, full_report_url: str 
             tail = msg("See the full report in the job artifacts.") + "\n"
     if _bytes(prefix + tail) > limit:
         prefix = REPORT_MARKER + "\n\n"
-    if len(lines) > 1 and not lines[1].startswith("## 🤖"):
-        summary = next((line.rstrip() + "\n\n" for line in lines if line.startswith("## 🤖 ")), "")
-        if _bytes(prefix + summary + tail) <= limit:
-            prefix += summary
+    if not problems and len(lines) > 1 and not lines[1].startswith("## 🤖"):
+        for line in lines[2:]:
+            # Older reports put the one-line gate disclosure before the summary.
+            if line.rstrip() == "<details>" or line.startswith(("<pre>", "### ")):
+                break
+            if line.startswith("## 🤖 "):
+                summary = line.rstrip() + "\n\n"
+                if _bytes(prefix + summary + tail) <= limit:
+                    prefix += summary
+                break
     remaining = limit - _bytes(prefix + tail)
     # Give every failure a title and then its checks before spending space on any dialogue.
-    nonpassing = [case for case in cases if case.status != "✅ PASS"]
+    # Current reports already group trials and put critical cases first. Older reports
+    # have only disclosures, so extract their checks and timeline when necessary.
+    nonpassing = problems or [case for case in cases if case.status != "✅ PASS"]
     selected = [""] * len(nonpassing)
+
+    # Reserve the longest possible count while allocating titles. Once every case has
+    # a title we can spend those bytes on the evidence instead.
+    def omitted(count: int) -> str:
+        return msg("{count} additional cases in the full report", count=count) + "\n\n" if count else ""
+
+    reserve = _bytes(omitted(len(nonpassing)))
+    if reserve > remaining:
+        reserve = 0
+    remaining -= reserve
+    notice = ""
     headings = {f"**{ReportMessages(language)('What happened')}**" for language in REPORT_LOCALES}
-    for level in ("title", "timeline", "checks", "full"):
+    levels = ("title", "problem", "full") if problems else ("title", "timeline", "checks", "full")
+    for level in levels:
         for i, case in enumerate(nonpassing):
+            if level != "title" and not selected[i]:
+                continue
             if level == "title":
                 candidate = "- " + case.title + "\n\n"
+            elif level == "problem":
+                candidate = _problem_checks(lines, case)
+                if not candidate:
+                    continue
             elif level == "timeline":
                 candidate = _timeline_excerpt(lines, case, headings)
                 if not candidate:
@@ -170,7 +222,10 @@ def fit_report(body: str, *, max_bytes: int | None = None, full_report_url: str 
             if cost <= remaining:
                 selected[i] = candidate
                 remaining -= cost
-    return prefix + "".join(selected) + tail
+        if level == "title" and reserve:
+            notice = omitted(selected.count(""))
+            remaining += reserve - _bytes(notice)
+    return prefix + "".join(selected) + notice + tail
 
 
 def gitlab_artifact_url(report: Path) -> str:

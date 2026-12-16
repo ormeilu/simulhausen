@@ -38,7 +38,7 @@ from pydantic import (
 )
 
 from simulhausen.harbor.errors import ConfigError
-from simulhausen.types import SnapshotReport  # noqa: TC001 - Pydantic evaluates this annotation.
+from simulhausen.types import AnswerReference, SnapshotReport  # noqa: TC001 - Pydantic evaluates these annotations.
 
 if TYPE_CHECKING:
     import os
@@ -440,6 +440,7 @@ class ScenarioSpec(_Data):
     criteria: list[str] = Field(default_factory=list)
     score_threshold: int | None = Field(default=None, ge=1, le=10)
     additional_context: str | None = None
+    answer_reference: AnswerReference | None = None
     # None falls back to simulhausen's defaults (10 and 1).
     max_turns: int | None = Field(default=None, ge=1)
     min_turns: int | None = Field(default=None, ge=1)
@@ -574,7 +575,7 @@ class ScenarioSpec(_Data):
             raise ConfigError(f"scenario {self.id!r} cannot be graded: " + "; ".join(problems))
 
     def for_agent_phase(self) -> ScenarioSpec:
-        """A copy without anything only the judge needs: criteria, checks, context, judge model.
+        """A copy without grading inputs or the report's reference answer.
 
         Checkpoint steps stay, with their criteria removed, so the dialogue still records
         where they sit. ``check`` steps retain their positions. Snapshot expected values and report text
@@ -600,6 +601,7 @@ class ScenarioSpec(_Data):
                 "criteria": [],
                 "checks": [],
                 "additional_context": None,
+                "answer_reference": None,
                 "score_threshold": None,
                 "judge_model": None,
                 "script": script,

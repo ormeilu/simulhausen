@@ -224,7 +224,10 @@ def _cmd_report_diff(args: argparse.Namespace) -> int:
         raise ConfigError(str(exc)) from exc
     outputs = (
         (args.md, lambda: diff.to_markdown(locale=args.locale)),
-        (args.comment, lambda: diff.to_comment(locale=args.locale, max_bytes=max_bytes)),
+        (
+            args.comment,
+            lambda: diff.to_comment(locale=args.locale, max_bytes=max_bytes, include_answers=args.comment_answers),
+        ),
         (args.json, lambda: json.dumps(diff.to_dict(), ensure_ascii=False, indent=2)),
     )
     for path, render in outputs:
@@ -327,7 +330,10 @@ def build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("base", type=Path, metavar="BASE", help="the report to measure against (e.g. main)")
     diff_parser.add_argument("head", type=Path, metavar="HEAD", help="the report of this run")
     diff_parser.add_argument("--md", type=Path, metavar="PATH", help="write the detailed Markdown artifact to PATH")
-    diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short evidence-free CI comment")
+    diff_parser.add_argument("--comment", type=Path, metavar="PATH", help="write a short CI comment")
+    diff_parser.add_argument(
+        "--comment-answers", action="store_true", help="include single-turn questions and answers from both input files"
+    )
     diff_parser.add_argument(
         "--comment-max-bytes",
         metavar="BYTES",

@@ -19,7 +19,8 @@ from fractions import Fraction
 from statistics import median
 from typing import TYPE_CHECKING, Any, Literal
 
-from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
+from simulhausen._answer_card import exchange_lines, read_exchange
+from simulhausen._comment_budget import CommentBudget
 from simulhausen._report_locale import ReportMessages
 from simulhausen.reporting import _comment_attempt, _comment_id, _comment_job, _comment_text
 from simulhausen.types import Usage
@@ -27,6 +28,8 @@ from simulhausen.types import Usage
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
+
+    from simulhausen._answer_card import Exchange
 
 __all__ = ["DIFF_MARKER", "ReportDiff", "ScenarioDelta", "ScenarioSide", "diff_reports", "load_report"]
 
@@ -102,6 +105,9 @@ class ScenarioSide:
     # Why it did not pass, first trial that says: failed criteria and the failure reason.
     failed_criteria: list[str] = field(default_factory=list)
     failure_reason: str | None = None
+    # Private presentation evidence. Keep it out of repr, JSON and ordinary CI comments.
+    passing_answers: dict[str, str] = field(default_factory=dict, repr=False, compare=False)
+    failed_exchange: Exchange | None = field(default=None, repr=False, compare=False)
 
     @property
     def judged(self) -> int:
@@ -132,10 +138,14 @@ class ScenarioSide:
         status = _attempt_status(scenario)
         if status == "pass":
             self.passed += 1
+            if pair := read_exchange(scenario.get("messages")):
+                self.passing_answers.setdefault(pair.question, pair.answer)
         elif status == "warn":
             self.warned += 1
         else:
             self.failed += 1
+            if self.failed == 1:
+                self.failed_exchange = read_exchange(scenario.get("messages"))
         self.turns += int(scenario.get("turns") or 0)
         self.total_time += float(scenario.get("total_time") or 0.0)
         usage = scenario.get("usage")
@@ -185,6 +195,9 @@ class _ReplyLatency:
         after = self.head.label(msg) if self.head else msg("unmeasured")
         comparison = f"{before} → {after}"
         if (change := self.delta_ns) is None:
+            return comparison
+        if change and abs(change) < 500:
+            # At the displayed precision the difference rounds to zero milliseconds.
             return comparison
         difference = _latency_time(change, msg, signed=True)
         if (percent := self.delta_percent) is not None:
@@ -587,30 +600,45 @@ class ReportDiff:
         budget: CommentBudget,
         msg: ReportMessages,
         *,
-        anonymous: bool = False,
-        artifact_dirs: frozenset[str] = frozenset(),
+        include_answers: bool = False,
     ) -> str:
         deltas = [delta for outcome in _OUTCOMES[:-1] for delta in self.deltas if delta.outcome == outcome]
+        unchanged = [delta for delta in self.deltas if delta.outcome == "Unchanged"]
+        if include_answers:
+            deltas.extend(delta for delta in unchanged if delta.head and delta.head.failed_exchange)
+            unchanged = [delta for delta in unchanged if not (delta.head and delta.head.failed_exchange)]
         rows = []
-        for index, delta in enumerate(deltas[:MAX_COMMENT_CASES], 1):
-            if anonymous:
-                identifier = msg("Case {index}", index=index)
-            elif delta.scenario_id:
+        for delta in deltas:
+            if delta.scenario_id:
                 identifier = " / ".join(_comment_id(value) for value in (delta.scenario_id, delta.source_id) if value)
             else:
                 node = delta.test_id.partition("[")[0] if delta.test_id else None
                 identifier = " / ".join(_comment_id(value) for value in (node, delta.name) if value)
-            attempt = _comment_attempt(
-                delta.attempt_id,
-                delta.artifact_dir if not anonymous or delta.artifact_dir in artifact_dirs else None,
-                msg,
-                opaque_only=anonymous,
-            )
+            attempt = _comment_attempt(delta.attempt_id, delta.artifact_dir, msg)
             basis = delta._basis_note(msg)
             note = f". {basis}." if basis else ""
             case = f"- {msg.text(delta.outcome)}: {identifier} · {delta._result_label(msg)}"
-            rows.append(tuple(f"{case}{reference}{note}" for reference in attempt))
-        ordered = [*deltas, *(delta for delta in self.deltas if delta.outcome == "Unchanged")]
+            variants = tuple(f"{case}{reference}{note}" for reference in attempt)
+            if include_answers and delta.head and delta.head.failed_exchange:
+                lines = exchange_lines(delta.head.failed_exchange, msg, delta)
+                fold = (
+                    f"\n\n<details><summary>{msg('Review answer')}</summary>\n\n" + "\n".join(lines) + "\n</details>\n"
+                )
+                variants = (*(row + fold for row in variants), *variants)
+            rows.append(variants)
+        latency = self._comment_latency(budget, msg, [*deltas, *unchanged], anonymous=False)
+        details = budget.take_cases(
+            rows,
+            total=len(deltas),
+            omitted=lambda count: msg("{count} additional cases in the full comparison", count=count),
+        )
+        summary = self._basis_summary(msg)
+        provenance = budget.take(summary + "\n") if summary else ""
+        return provenance + details + latency
+
+    def _comment_latency(
+        self, budget: CommentBudget, msg: ReportMessages, ordered: list[ScenarioDelta], *, anonymous: bool
+    ) -> str:
         measurements = list(self._latency_rows(msg, encode=_comment_id, anonymous=anonymous, compact_order=ordered))
         short_measurements = self._latency_rows(
             msg, encode=lambda value: _comment_id(value, max_chars=24), anonymous=anonymous, compact_order=ordered
@@ -618,23 +646,21 @@ class ReportDiff:
         latency = budget.take_cases(
             [
                 tuple("- " + msg("Median reply latency: {comparison}", comparison=row) for row in variants)
-                for variants in zip(measurements[:MAX_COMMENT_CASES], short_measurements, strict=False)
+                for variants in zip(measurements, short_measurements, strict=False)
             ],
             total=len(measurements),
             omitted=lambda count: msg("{count} additional reply latency rows in the full comparison", count=count),
         )
-        details = budget.take_cases(
-            rows,
-            total=len(deltas),
-            omitted=lambda count: msg("{count} additional cases in the full comparison", count=count),
-        )
         if not measurements and any(delta.base is not None and delta.head is not None for delta in self.deltas):
             latency = budget.take("\n" + msg("Reply latency was not measured.") + "\n")
-        summary = self._basis_summary(msg)
-        provenance = budget.take(summary + "\n") if summary else ""
-        return provenance + details + latency
+        if latency:
+            opening = f"\n<details><summary>{msg('Median target reply latency')}</summary>\n"
+            closing = "\n</details>\n"
+            if budget.take(opening + closing):
+                return opening + latency + closing
+        return latency
 
-    def to_comment(self, *, locale: str = "en", max_bytes: int | None = None) -> str:
+    def to_comment(self, *, locale: str = "en", max_bytes: int | None = None, include_answers: bool = False) -> str:
         """UTF-8 bounded comparison with case identifiers, outcomes and a CI job link."""
         msg = ReportMessages(locale)
         budget = CommentBudget(max_bytes, locale=locale)
@@ -643,7 +669,7 @@ class ReportDiff:
         gate = budget.take(gate_lines[0] + "\n") if gate_lines else ""
         summary = self._comment_summary(budget, msg)
         job = _comment_job(budget, msg)
-        details = self._comment_details(budget, msg) if summary else ""
+        details = self._comment_details(budget, msg, include_answers=include_answers) if summary else ""
         reasons = "".join(budget.take(_comment_text(reason) + "\n") for reason in gate_lines[1:])
         return marker + gate + reasons + summary + details + job
 

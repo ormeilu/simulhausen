@@ -38,7 +38,15 @@ def test_refund_snapshot_appears_once_in_detailed_reports_and_cli(pytester: pyte
     (artifact,) = (pytester.path / "attempts").rglob("transcript.md")
     for path in (artifact, pytester.path / "report.md"):
         markdown = path.read_text()
-        summary, fold, details = markdown.partition("<details><summary>Подробности проверки снимков</summary>")
+        if path == artifact:
+            summary, fold, details = markdown.partition("<details><summary>Подробности проверки снимков</summary>")
+        else:
+            summary, fold, details = markdown.partition("<details>")
+            assert "Ожидалось записей: 1 · Получено: 2" in summary
+            assert "| Ошибки скрипта или выполнения | 0 |" in markdown
+            assert "Ошибка скрипта или выполнения" not in markdown
+            assert "Ход сценария" not in details
+            assert json.loads((pytester.path / "report.json").read_text())["scenarios"][0]["attempt_id"] in details
         assert fold
         assert "Ход сценария" in summary
         assert (

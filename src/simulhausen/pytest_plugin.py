@@ -4,8 +4,7 @@ Simulation test modes:
 
 - plain pytest: failing scenarios fail the run like any other test;
 - gate (``--sim-gate=PATH``): apply a TOML suite policy to collected outcomes;
-- benchmark (``--sim-benchmark``): failures land in the report and the exit
-  code is 0, so the CI job stays green and the outcome goes to a PR/MR comment.
+- benchmark (``--sim-benchmark``): scenario failures alone do not fail the job.
 
 Either way a rich summary is printed after the run, and markdown/JSON reports
 are written when their paths are given. Without simulation results it stays quiet.
@@ -14,8 +13,11 @@ are written when their paths are given. Without simulation results it stays quie
 from __future__ import annotations
 
 import json
+import os
+import shlex
 from contextlib import nullcontext
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,7 +25,8 @@ import pytest
 
 from simulhausen import ci_suites
 from simulhausen._comment_budget import comment_max_bytes
-from simulhausen._report_locale import REPORT_LOCALES
+from simulhausen._console_report import print_console
+from simulhausen._report_locale import REPORT_LOCALES, ReportMessages
 from simulhausen.config import configure
 from simulhausen.diff import diff_reports, load_report
 from simulhausen.events import event_streams
@@ -32,6 +35,7 @@ from simulhausen.policy import GateDecision, GatePolicy, evaluate
 from simulhausen.pytest_export import EXPORT, WORKER_EXPORT_KEY, ExportSession, check_destinations, publish_report
 from simulhausen.pytest_files import add_artifact_option, announce_stream
 from simulhausen.pytest_files import pytest_collect_file as collect_scenario_file
+from simulhausen.report_fit import gitlab_artifact_url
 from simulhausen.reporting import (
     ScenarioRecord,
     _observe_snapshot_reports,
@@ -40,7 +44,6 @@ from simulhausen.reporting import (
     _report_payload,
     collector,
     deserialize_records,
-    render_console,
     serialize_records,
     to_comment,
     to_json,
@@ -84,7 +87,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--sim-export-policy", type=Path, metavar="PATH", help="filter shareable reports and attempt files")
     add_artifact_option(group)
     ci_suites.add_options(group)
-    group.addoption("--sim-report-comment", metavar="PATH", help="write a short evidence-free Markdown CI comment")
+    group.addoption("--sim-report-comment", metavar="PATH", help="write a short Markdown CI comment")
+    group.addoption(
+        "--sim-report-comment-answers",
+        action="store_true",
+        help="include failed single-turn answers, questions, grading and references in the CI comment "
+        "(off by default, disabled by --sim-export-policy)",
+    )
     group.addoption(
         "--sim-report-comment-max-bytes",
         metavar="BYTES",
@@ -214,6 +223,10 @@ def sim_gate(request: pytest.FixtureRequest) -> Callable[[ScenarioResult | Trial
 
     def check(outcome: ScenarioResult | TrialsResult) -> None:
         if not request.config.getoption("--sim-gate") and not outcome.success:
+            if EXPORT in request.config.stash:
+                # The traceback can include the question and reference as test source literals.
+                msg = ReportMessages(request.config.getoption("--sim-locale"))
+                pytest.fail(msg("Case requires review"), pytrace=False)
             pytest.fail(outcome.failure_summary())
 
     return check
@@ -256,7 +269,11 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> 
     collector.set_current_test(item.nodeid)
     events = item.config.getoption("--sim-events")
     try:
-        with event_streams(events, on_open=announce_stream) if events else nullcontext():
+        streams = nullcontext()
+        if events:
+            msg = ReportMessages(item.config.getoption("--sim-locale"))
+            streams = event_streams(events, on_open=partial(announce_stream, msg))
+        with streams:
             return (yield)
     finally:
         collector.set_current_test(None)
@@ -308,6 +325,8 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
     locale = config.getoption("--sim-locale")
     max_bytes = comment_max_bytes(config.getoption("--sim-report-comment-max-bytes"), locale=locale)
     evidence = bool(config.getoption("--sim-report-evidence"))
+    report_path = config.getoption("--sim-report-md")
+    full_report_url = gitlab_artifact_url(Path(report_path)) if report_path else ""
     suite = config.stash.get(ci_suites.SUITE, None)
     published = suite.report() if suite else None
     comparison = None
@@ -339,6 +358,7 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
                         locale=locale,
                         artifact_dirs=frozenset(path for path, _ in export.staged),
                         max_bytes=max_bytes,
+                        full_report_url=full_report_url,
                     ),
                 ),
                 (
@@ -368,7 +388,15 @@ def _write_reports(config: pytest.Config, records: list[ScenarioRecord], gate: G
         ("--sim-report-md", lambda records: to_markdown(records, gate=gate, locale=locale, comparison=comparison)),
         (
             "--sim-report-comment",
-            lambda records: to_comment(records, gate=gate, comparison=comparison, locale=locale, max_bytes=max_bytes),
+            lambda records: to_comment(
+                records,
+                gate=gate,
+                comparison=comparison,
+                locale=locale,
+                max_bytes=max_bytes,
+                full_report_url=full_report_url,
+                include_answers=config.getoption("--sim-report-comment-answers"),
+            ),
         ),
     )
     for option, render in legacy_renderers:
@@ -401,7 +429,45 @@ def pytest_testnodedown(node: Any, error: object) -> None:
                 export.incomplete = True
 
 
-def pytest_terminal_summary(terminalreporter: object, exitstatus: int, config: pytest.Config) -> None:
+@pytest.hookimpl(specname="pytest_sessionfinish", wrapper=True, tryfirst=True)
+def pytest_simulation_summary(session: pytest.Session) -> Generator[None, object, object]:
+    """Run outside pytest's own session wrapper so the decision follows the item count."""
+    result = yield
+    config = session.config
     gate = config.stash.get(_DECISION, None)
-    if (collector.records or gate is not None) and not _is_xdist_worker(config):
-        render_console(_ordered_records(), gate=gate, locale=config.getoption("--sim-locale"))
+    if (
+        _is_xdist_worker(config)
+        or not config.pluginmanager.hasplugin("terminalreporter")
+        or config.getoption("no_summary", default=False)
+        or (not collector.records and gate is None)
+    ):
+        return result
+
+    def rerun(node: str) -> str:
+        # Node IDs are rooted at rootpath, which can differ from the shell's working directory.
+        path, sep, selector = node.partition("::")
+        relative = os.path.relpath(config.rootpath / path, config.invocation_params.dir)
+        if relative.startswith(("-", "@")):
+            relative = "./" + relative
+        return "pytest " + shlex.quote(relative + sep + selector)
+
+    report_path = next(
+        (
+            path
+            for option in ("--sim-report-md", "--sim-report", "--sim-report-comment")
+            if (path := config.getoption(option)) and Path(path).is_file()
+        ),
+        None,
+    )
+    print_console(
+        _ordered_records(),
+        gate=gate,
+        locale=config.getoption("--sim-locale"),
+        verbose=config.getoption("verbose", default=0) > 0,
+        anonymous=EXPORT in config.stash,
+        benchmark=config.getoption("--sim-benchmark"),
+        exit_code=int(session.exitstatus),
+        rerun=None if ci_suites.SUITE in config.stash else rerun,
+        report_path=report_path,
+    )
+    return result

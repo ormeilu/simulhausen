@@ -1,5 +1,4 @@
 import json
-import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -209,7 +208,7 @@ def test_markdown_structure() -> None:
     md = to_markdown(_records(_result("passes"), _result("fails", success=False, failure_reason="boom | bang")))
 
     assert md.startswith(REPORT_MARKER + "\n")
-    assert "## 🤖 Simulations: 🔴 50% ▓▓▓▓▓░░░░░ · PASS 1 / FAIL 1\n" in md
+    assert "## Simulations: PASS 1 / FAIL 1 · WARN 0\n" in md
     assert "<summary>📋 <b>Scenario overview</b> (2)</summary>" in md
     assert "| passes | ✅ PASS | 1/1 | 1 | 2.5s | `tool_a` → `tool_b` |" in md
     assert "<summary>✅ PASS (1/1) · <b>passes</b> · 1 turn(s)</summary>" in md
@@ -220,24 +219,28 @@ def test_markdown_structure() -> None:
     assert "- ❌ criterion: _because_" in md
     assert "**Tools:** `tool_a` → `tool_b`" in md
     assert "```text\nUser: hi\nAgent: hello\n```" in md
-    assert "### 📊 Summary" in md
+    assert "<summary>📊 Summary</summary>" in md
     assert "| Pass rate | **50%** (PASS 1 / FAIL 1 of 2 judged) |" in md
     assert "| Time | 5.0s total: 2.0s in the agent, 1.5s in the judge, 1.0s in the user simulator |" in md
     assert "<details open>" not in md
 
 
-def test_markdown_details_are_nested_and_balanced() -> None:
+def test_markdown_failure_is_visible_and_its_evidence_takes_one_click() -> None:
     md = to_markdown(_records(_result("a"), _result("b", success=False)))
 
-    assert md.count("<details>") == md.count("</details>") == 4
-    assert "<summary>🔍 <b>Detailed results</b> (2)</summary>" in md
-    assert md.index("</details>\n\n### 📊 Summary") > md.index("<b>b</b>")
+    assert md.count("<details>") == md.count("</details>")
+    visible, _, folds = md.partition("<details>")
+    assert "❌ FAIL · <b>b</b>" in visible and "criterion" in visible
+    assert "<b>a</b>" not in visible
+    first = folds.partition("</details>")[0]
+    assert "**Dialogue:**" in first and "<details>" not in first
+    assert "<summary>🔍 <b>Detailed results</b> (1)</summary>" in folds
 
 
 def test_markdown_warn_is_kept_apart_from_fail() -> None:
     md = to_markdown(_records(_result("passes"), *MIXED[2:3]))
 
-    assert "🟡 100% ▓▓▓▓▓▒▒▒▒▒ · PASS 1 / FAIL 0 · ⚠️ WARN 1" in md
+    assert "PASS 1 / FAIL 0 · WARN 1" in md
     assert "⚠️ WARN (0/1) · <b>harness</b>" in md
     assert "**Harness failure (WARN, not an agent failure):**" in md
     assert (
@@ -252,6 +255,96 @@ def test_markdown_shows_inconclusive_criteria() -> None:
     assert "- ❔ criterion: _because_" in md
     assert "| Judge criteria | 0/1 passed, 1 inconclusive |" in md
     assert "⚠️ WARN" in md
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_markdown_gate_leads_with_the_critical_failure_and_keeps_attempt_rates_neutral(locale: str) -> None:
+    records = _records(*[_result(f"passing-{i}") for i in range(9)], _result("refund", success=False))
+    policy = GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_9", name="refund", critical=True)])
+    md = to_markdown(records, gate=evaluate(policy, records), locale=locale)
+    visible = md.partition("<details>")[0]
+    assert visible.splitlines()[1] == ("## Suite gate: FAIL" if locale == "en" else "## Проверка набора: FAIL")
+    assert "refund" in visible and "criterion" in visible and "because" in visible
+    assert "passing-0" not in visible and "90%" not in visible
+    assert "90%" in md and "🟢" not in md
+
+    records[0].result = _result("ordinary failure", success=False)
+    md = to_markdown(records, gate=evaluate(policy, records), locale=locale)
+    assert md.index("refund") < md.index("ordinary failure")
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_markdown_unverified_gate_has_no_rate_and_no_empty_ordinary_counts(locale: str) -> None:
+    policy = GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name="harness", critical=True)])
+    records = _records(replace(MIXED[2], verdicts=[]))
+    md = to_markdown(records, gate=evaluate(policy, records), locale=locale)
+    visible = md.partition("<details>")[0]
+    assert ("No attempts were judged." if locale == "en" else "Ни одна попытка не оценена.") in visible
+    assert "WARN" in visible and "harness failure: boom" in visible
+    assert "0%" not in md and "0/0" not in md and "fail_below" not in md
+    failure = _records(_result("harness", success=False))
+    failed = to_markdown(failure, gate=evaluate(policy, failure), locale=locale)
+    assert "**0%**" in failed and "0/0" not in failed and "fail_below" not in failed
+    missing = to_markdown([], gate=evaluate(policy, []), locale=locale)
+    assert "harness" in missing.partition("<details>")[0] and "0/0" not in missing
+
+
+def test_markdown_mixed_case_opens_at_its_failed_trial_even_when_the_gate_passes() -> None:
+    records = [
+        ScenarioRecord(replace(_result("refund", success=i != 3), trial=i, trials=5, attempt_id=f"run-{i}"))
+        for i in (4, 2, 5, 3, 1)
+    ]
+    md = to_markdown(records, gate=evaluate(GatePolicy(trial_pass_rate=0.8), records))
+    visible, _, details = md.partition("<details>")
+    assert "Suite gate: PASS" in visible and "Case decision: PASS" in visible
+    assert "trial 3/5" in visible and "Required pass rate: 80%" in visible
+    assert "4 PASS, 1 FAIL" in visible and "criterion" in visible
+    assert "run-3" in details.partition("</details>")[0]
+    assert all(md.count(f"run-{i}") == 1 for i in range(1, 6))
+    assert md.count("**Question**") == 1
+
+
+@pytest.mark.parametrize("locale", ["en", "ru"])
+def test_markdown_uses_the_matching_baseline_and_hides_answer_evidence_on_export(locale: str) -> None:
+    from simulhausen.diff import diff_reports
+
+    records = _records(_result("same", success=False), _result("same", success=False))
+    baseline = _records(_result("same"), _result("same"))
+    for record, reply in zip(baseline, ["first answer", "second answer"], strict=True):
+        record.result.messages[1]["content"] = reply
+    comparison = diff_reports(json.loads(to_json(baseline)), json.loads(to_json(records)))
+    md = to_markdown(records, comparison=comparison, locale=locale)
+    first = md.partition("<details>")[0]
+    assert "PASS → FAIL" in first
+    assert ("Unknown provenance" if locale == "en" else "Неизвестны условия проверки") in first
+    assert "first answer" in first and "second answer" not in first
+    assert md.index("second answer") < md.index("Median target" if locale == "en" else "Медианное время")
+    policy = sim.EvidenceExportPolicy(omit_sections=("dialogue", "verdict_reasoning"))
+    filtered = to_markdown(records, comparison=comparison, locale=locale, export_policy=policy)
+    assert "criterion" in filtered and "[omitted]" in filtered
+    for secret in ("hello", "first answer", "second answer", "because"):
+        assert secret not in filtered
+
+    baseline[0].provenance = {"judge": "old"}
+    records[0].provenance = {"judge": "new"}
+    changed = diff_reports(json.loads(to_json(baseline)), json.loads(to_json(records)))
+    md = to_markdown(records, comparison=changed, locale=locale)
+    assert ("Changed: judge" if locale == "en" else "Изменилось: судья") in md.partition("<details>")[0]
+    assert "first answer" not in md and "second answer" in md
+
+
+def test_markdown_shows_a_long_criterion_explanation_once_in_full() -> None:
+    explanation = "Observed " + "x" * 8000
+    result = ScenarioResult(
+        name="ledger",
+        description="",
+        success=False,
+        verdicts=[CriterionVerdict(criterion="One refund", reasoning=explanation, status="failed")],
+    )
+    md = to_markdown(_records(result))
+    visible = md.partition("<details>")[0]
+    assert "One refund" in visible and "Observed" in visible and "… (truncated)" in visible
+    assert md.count(explanation) == 1
 
 
 def test_markdown_failure_block_escapes_html_and_truncates() -> None:
@@ -307,7 +400,7 @@ def test_markdown_without_tools_or_verdicts_or_messages() -> None:
 
     md = to_markdown(_records(bare))
 
-    assert "| bare | ✅ PASS | 0/0 | 0 | 0.0s | - |" in md
+    assert "| bare | ✅ PASS | — | 0 | 0.0s | - |" in md
     assert "**Criteria:**" not in md
     assert "**Dialogue:**" not in md
     assert "| Tool calls | 0 (-) |" in md
@@ -502,38 +595,55 @@ def test_the_global_collector_is_the_one_run_feeds() -> None:
 # -- console ------------------------------------------------------------------
 
 
-def test_render_console_prints_the_table_and_summary(
+def test_render_console_leads_with_problems_and_omits_passing_evidence(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.setenv("COLUMNS", "80")
     score = JudgeScore(value=0.2, raw_score=2, threshold=7, passed=False)
-
     render_console(_records(*MIXED, _result("scored", success=False, judge_score=score, reasoning="judge says no")))
-
     out = capsys.readouterr().out
-    assert "Simulations: 1/3 passed (33%), WARN 2" in out
-    for name in ("passes", "fails", "harness", "unverified", "scored"):
-        assert name in out
-    for label in ("PASS", "FAIL", "WARN"):
-        assert label in out
+    assert out.startswith("FAIL  test_file.py::test_1")
+    assert out.index("scored") < out.index("WARN  test_file.py::test_2")
+    assert "passes" not in out and "tool_a" not in out and "User: hi" not in out
     assert "assertion in script: x | y" in out
-    assert "judge score 2/10 (threshold 7)" in out
-    assert "judge says no" in out
-    assert "1. tool_a" in out
-    assert "User: hi" in out
-    assert re.search(
-        r"Summary: pass rate 33% \(1 passed / 2 failed of 3 judged\); 2 not verified \(WARN\) of 5 total", out
-    )
-    assert "criteria 1/5 passed (1 inconclusive)" in out
+    assert "Error (harness): harness failure: boom" in out
+    assert "inconclusive: criterion" in out
+    assert "judge score 2/10 (threshold 7)" in out and "judge says no" in out
+    assert out.endswith("Attempts: 1 PASS, 2 FAIL, 2 WARN.\nSimulations: FAIL\n")
+    assert max(map(len, out.splitlines())) <= 80
 
 
 def test_render_console_with_bare_results(capsys: pytest.CaptureFixture[str]) -> None:
     render_console(_records(ScenarioResult(name="bare", description="", success=True)))
+    assert capsys.readouterr().out == "Simulations: PASS · Attempts passed: 1\n"
 
+
+def test_console_shows_one_failed_answer_even_when_case_passes(capsys: pytest.CaptureFixture[str]) -> None:
+    attempts = [replace(_result("answer", success=i != 3), trial=i, trials=5) for i in range(1, 6)]
+    records = [ScenarioRecord(result=result, test_id="qa.py::test_answer") for result in attempts]
+    gate = evaluate(GatePolicy(trial_pass_rate=0.8), records)
+    render_console(records, gate=gate)
     out = capsys.readouterr().out
-    assert "bare" in out
-    assert "Simulations: 1/1 passed (100%)" in out
-    assert ", WARN" not in out
+    assert out.count("qa.py::test_answer") == 1
+    assert "Passed 4/5 (minimum 80%)" in out and "Trial 3/5: FAIL" in out
+    assert "failed criterion: criterion\n  because" in out and "hello" not in out
+    assert out.endswith("Attempts: 4 PASS, 1 FAIL, 0 WARN.\nSuite gate: PASS\n")
+
+
+def test_console_prioritizes_critical_cases_and_groups_repeated_failures(capsys: pytest.CaptureFixture[str]) -> None:
+    records = _records(_result("ordinary", success=False), *[_result("clean") for _ in range(9)])
+    records.extend(
+        ScenarioRecord(replace(_result("critical case", success=False), trial=i, trials=5), "qa.py::test_critical")
+        for i in range(1, 6)
+    )
+    policy = GatePolicy(scenario=[CaseRule(test_id="qa.py::test_critical", name="critical case", critical=True)])
+    render_console(records, gate=evaluate(policy, records))
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL  qa.py::test_critical")
+    assert out.count("critical case") == 1 and "clean" not in out
+    assert out.count("Trial ") == 1 and "Trial 1/5: FAIL" in out
+    assert "Critical product failure" in out
+    assert out.endswith("Suite gate: FAIL\n")
 
 
 def test_render_console_keeps_square_brackets_in_user_text(
@@ -553,6 +663,20 @@ def test_render_console_keeps_square_brackets_in_user_text(
     assert "[smoke] refund" in out
     assert "expected [a, b] but got [/c]" in out
     assert "mentions [search] results" in out
+
+
+def test_filtered_verbose_console_only_shows_safe_decisions(capsys: pytest.CaptureFixture[str]) -> None:
+    from simulhausen._console_report import print_console
+
+    records = _records(_result("private name", success=False, failure_reason="private failure"))
+    gate = evaluate(
+        GatePolicy(scenario=[CaseRule(test_id="test_file.py::test_0", name="private name", critical=True)]), records
+    )
+    print_console(records, gate=gate, locale="en", anonymous=True, verbose=True, exit_code=1, report_path="out.md")
+    out = capsys.readouterr().out
+    assert "Case 1 · Critical product failure" in out
+    assert "Report: out.md" in out and out.endswith("Suite gate: FAIL · exit 1\n")
+    assert all(value not in out for value in ("private", "test_file", "hello", "tool_a", "because"))
 
 
 def test_russian_reports_translate_labels_and_keep_user_content(
@@ -577,7 +701,7 @@ def test_russian_reports_translate_labels_and_keep_user_content(
     markdown = to_markdown(records, gate=gate, locale="ru")
     assert markdown.startswith(REPORT_MARKER + "\n## Проверка набора: FAIL")
     assert "📋 <b>Обзор сценариев</b>" in markdown
-    assert "### 📊 Итоги" in markdown
+    assert "<summary>📊 Итоги</summary>" in markdown
     assert "<b>Scenario | &lt;customer&gt;</b>" in markdown
     assert "Критический сценарий test_file.py::test_0 / Scenario \\| &lt;customer&gt;: сбой продукта" in markdown
     assert "No response [from target]" in markdown
@@ -594,9 +718,9 @@ def test_russian_reports_translate_labels_and_keep_user_content(
 
     render_console(records, gate=gate, locale="ru")
     terminal = capsys.readouterr().out
-    assert "Симуляции: успешно 0/1 (0%)" in terminal
-    assert "Критерии и оценки судьи" in terminal
-    assert "Итоги: доля успешных" in terminal
+    assert "Попытки: 0 PASS, 1 FAIL, 0 WARN." in terminal
+    assert "Критический сбой продукта" in terminal
+    assert "Проверка набора: FAIL" in terminal
     assert "No response [from target]" in terminal
     assert to_markdown(records, gate=gate) == to_markdown(records, gate=gate, locale="en")
     assert to_json(records, gate=gate) == machine_json
@@ -613,7 +737,7 @@ def test_russian_reports_preserve_custom_gate_messages_that_match_catalog_keys()
     assert "(Unknown provenance)" in markdown
     comment = to_comment(records, gate=gate, locale="ru")
     assert "\nSummary\n" in comment
-    assert "- Unknown provenance:" in comment
+    assert "Unknown provenance" in comment and "Неизвестны условия проверки" not in comment
 
 
 # -- usage and trials ---------------------------------------------------------
@@ -681,19 +805,22 @@ def test_markdown_without_usage_or_trials_has_neither_section() -> None:
     assert "(trial" not in text
 
 
-def test_console_shows_usage_and_the_reliability_table(
+def test_verbose_console_preserves_usage_dialogue_and_reliability(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("COLUMNS", "400")
 
-    render_console(_trial_records())
+    from simulhausen._console_report import print_console
+
+    print_console(_trial_records(), gate=None, locale="en", verbose=True)
 
     out = capsys.readouterr().out
     assert "flaky (trial 2/3)" in out
     assert "agent usage 1,249 tokens (1,010 in / 239 out), 3 model request(s), $0.0123" in out
     assert "Reliability over trials (1 flaky)" in out
-    assert re.search(r"flaky \(flaky\)\s+│\s+3\s+│\s+2\s+│\s+1\s+│\s+0\s+│\s+67%\s+│\s+0\.00", out)
-    assert re.search(r"shaky\s+│\s+1\s+│\s+0\s+│\s+0\s+│\s+1\s+│\s+-\s+│\s+-", out)
+    assert "flaky (flaky) · 2/3 PASS · pass^k=0.00" in out
+    assert "shaky · not verified · pass^k=-" in out
+    assert "User: hi" in out and "tool_a → tool_b" in out
 
 
 def test_json_carries_usage_trials_and_reliability_through_the_round_trip() -> None:
@@ -750,11 +877,14 @@ def test_comment_has_bounded_cases_and_excludes_private_evidence(
     assert text.startswith(REPORT_MARKER)
     assert ("## Suite gate: FAIL" if with_gate else "## Simulation results") in text
     assert "Attempts: 0 PASS, 80 FAIL, 0 WARN." in text
-    assert "75 additional cases" in text
-    assert "CI job: https://ci.example/job/123" in text
+    assert "More cases (75)" in text and "attempt-79" in text
+    assert "[Open CI job](<https://ci.example/job/123>)" in text
     assert "attempt-0" in text and "&lt;case0&gt;" in text
     assert secret not in text and "<case0>" not in text
-    assert text.count("(attempt ") == 5 and len(text) < 1800
+    assert text.count("(attempt ") == 80 and len(text.encode()) <= 60_000
+    digest = to_comment(records, gate=evaluate(GatePolicy(), records) if with_gate else None, max_bytes=1800)
+    assert "75 additional cases" in digest and "attempt-79" not in digest and secret not in digest
+    assert len(digest.encode()) <= 1800
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])

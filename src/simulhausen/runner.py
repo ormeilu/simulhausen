@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
     from simulhausen.agents import JudgeVerdict
     from simulhausen.script import ScriptStep, StateCallback
-    from simulhausen.types import CriterionStatus, JudgeScore, Message
+    from simulhausen.types import AnswerReference, CriterionStatus, JudgeScore, Message
 
 __all__ = ["run", "run_trials"]
 
@@ -552,6 +552,7 @@ async def run(
     cache_key: str | None = None,
     events_dir: str | Path | None = None,
     participants: Mapping[str, AgentAdapter | UserSimulatorAgent] | None = None,
+    answer_reference: AnswerReference | None = None,
 ) -> ScenarioResult:
     """Play one scenario and return its result; every result also lands in the report collector.
 
@@ -572,6 +573,8 @@ async def run(
     call was seen before. Change the key to start from scratch.
 
     With ``events_dir``, each attempt writes a private, live JSONL stream there.
+    ``answer_reference`` gives report readers a comparison answer. It never
+    enters the dialogue or grading.
     """
     with _attempt("run", events_dir):
         result, error = await _play(
@@ -585,6 +588,7 @@ async def run(
             debug=debug,
             cache_key=cache_key,
             participants=participants,
+            answer_reference=answer_reference,
         )
         _set_verdict(result.status)
         collector.add(result)
@@ -608,6 +612,7 @@ async def _play(
     trials: int | None = None,
     on_start: Callable[[ScenarioState], None] | None = None,
     participants: Mapping[str, AgentAdapter | UserSimulatorAgent] | None = None,
+    answer_reference: AnswerReference | None = None,
 ) -> tuple[ScenarioResult, Exception | None]:
     """Play one scenario; the result always comes back, next to the error that ended the run early."""
     for label, value in (("max_turns", max_turns), ("min_turns", min_turns)):
@@ -635,6 +640,7 @@ async def _play(
     def finish(**kwargs: Any) -> ScenarioResult:
         result = simulation.result(total_time=time.perf_counter() - started, **kwargs)
         result.trial, result.trials = trial, trials
+        result.answer_reference = answer_reference
         return result
 
     try:
@@ -672,6 +678,7 @@ async def run_trials(
     debug: bool | None = None,
     cache_key: str | None = None,
     events_dir: str | Path | None = None,
+    answer_reference: AnswerReference | None = None,
 ) -> TrialsResult:
     """Play the same scenario ``trials`` times and report how reliably it passes.
 
@@ -702,6 +709,7 @@ async def run_trials(
     agent or its clients are process-wide singletons. With a cache key each
     trial gets its own entries, so a rerun replays every trial as it went.
     With ``events_dir``, each trial writes its own live event stream.
+    Each trial carries the same ``answer_reference`` for reporting only.
     """
     config = get_config()
     count = config.trials if trials is None else trials
@@ -730,6 +738,7 @@ async def run_trials(
                     cache_key=cache_key,
                     trial=trial,
                     trials=count,
+                    answer_reference=answer_reference,
                 )
                 _set_verdict(result.status)
                 collector.add(result)

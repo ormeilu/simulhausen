@@ -84,10 +84,10 @@ jobs:
       - run: python3 tests/postgres_smoke.py
   refund-scenario:
     runs-on: ubuntu-latest
+    env:
+      REPORT_LOCALE: ${{ vars.SIM_REPORT_LOCALE || 'en' }}
     outputs:
       compact_note: ${{ steps.note.outputs.body }}
-      artifact_url: ${{ steps.attempt.outputs.artifact-url }}
-      attempt_id: ${{ steps.note.outputs.attempt_id }}
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
@@ -99,7 +99,9 @@ jobs:
           PYTHONPATH: examples
         run: >-
           uv run pytest examples/refund-once.toml --sim-gate=examples/refund-gate.toml
+          --sim-locale="$REPORT_LOCALE"
           --sim-artifacts=refund-pytest/attempts --sim-report=refund-pytest/report.json
+          --sim-report-md=refund-pytest/report.md
           --sim-report-comment=refund-pytest/comment.md --sim-report-comment-max-bytes="$REFUND_COMMENT_MAX_BYTES"
       - name: Show the gate in the job summary
         if: always() && hashFiles('refund-pytest/comment.md') != ''
@@ -113,10 +115,23 @@ jobs:
       - name: Prepare the compact refund note
         id: note
         if: always() && hashFiles('refund-pytest/comment.md') != ''
+        env:
+          ARTIFACT_URL: ${{ steps.attempt.outputs.artifact-url }}
         run: |
-          echo "body=$(base64 -w0 refund-pytest/comment.md)" >> "$GITHUB_OUTPUT"
-          jq -r 'if (.scenarios | length) == 1 then "attempt_id=\(.scenarios[0].attempt_id)" else empty end' \
-            refund-pytest/report.json >> "$GITHUB_OUTPUT"
+          uv run python - <<'PY' >> "$GITHUB_OUTPUT"
+          import base64
+          import os
+          from pathlib import Path
+          from simulhausen.reporting import with_artifact_link
+
+          comment = with_artifact_link(
+              Path("refund-pytest/comment.md").read_text(encoding="utf-8"),
+              os.environ["ARTIFACT_URL"],
+              locale=os.environ["REPORT_LOCALE"],
+              max_bytes=int(os.environ["REFUND_COMMENT_MAX_BYTES"]),
+          )
+          print("body=" + base64.b64encode(comment.encode()).decode())
+          PY
       - run: sh examples/harbor/check_refund.sh "$RUNNER_TEMP/refund-scenario"
       - uses: actions/upload-artifact@v7
         if: always()
@@ -138,20 +153,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           NOTE: ${{ needs.refund-scenario.outputs.compact_note }}
-          ATTEMPT: ${{ needs.refund-scenario.outputs.attempt_id }}
-          ARTIFACT_URL: ${{ needs.refund-scenario.outputs.artifact_url }}
         run: |
           printf '%s' "$NOTE" | base64 --decode > comment.md
           comment_bytes=$(wc -c < comment.md)
           if (( comment_bytes > REFUND_COMMENT_MAX_BYTES )); then
             echo '::error::Refund gate comment exceeds its UTF-8 byte limit.'
             exit 1
-          fi
-          if [[ "$ATTEMPT" =~ ^[0-9a-fA-F-]{36}$ && -n "$ARTIFACT_URL" ]]; then
-            printf '\n[Download refund attempt %s](<%s>)\n' "$ATTEMPT" "$ARTIFACT_URL" > comment-footer.md
-            if (( comment_bytes + $(wc -c < comment-footer.md) <= REFUND_COMMENT_MAX_BYTES )); then
-              cat comment-footer.md >> comment.md
-            fi
           fi
           endpoint="repos/$GITHUB_REPOSITORY/issues"
           existing=$(gh api --paginate "$endpoint/$PR/comments" --jq \

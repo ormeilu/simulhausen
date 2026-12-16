@@ -1,4 +1,4 @@
-"""Result collection and reports: rich console table, markdown (PR/MR comment), JSON."""
+"""Result collection and reports: terminal summary, markdown (PR/MR comment), JSON."""
 
 from __future__ import annotations
 
@@ -12,13 +12,14 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
-from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget
+from simulhausen._answer_card import answer_card, exchange, exchange_lines, reference_lines, review_explanation
+from simulhausen._comment_budget import MAX_COMMENT_CASES, CommentBudget, comment_max_bytes
 from simulhausen._report_locale import ReportMessages
+from simulhausen._review import ReviewCase, review_cases
 from simulhausen._snapshot_report import (
     snapshot_details,
     snapshot_diagnosis,
     snapshot_stage,
-    snapshot_timeline,
     snapshot_title,
 )
 from simulhausen._timing_report import target_timing_lines
@@ -38,7 +39,7 @@ from simulhausen.types import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from simulhausen.diff import ReportDiff
+    from simulhausen.diff import ReportDiff, ScenarioDelta
     from simulhausen.evidence_export import EvidenceExportPolicy, _Redactor
     from simulhausen.policy import GateDecision
     from simulhausen.types import Message
@@ -57,6 +58,7 @@ __all__ = [
     "to_comment",
     "to_json",
     "to_markdown",
+    "with_artifact_link",
 ]
 
 # Hidden marker at the top of the markdown report, so bots and scripts can find
@@ -117,19 +119,12 @@ class Collector:
 
 collector = Collector()
 
-_CONSOLE_STATUS = {
-    ScenarioStatus.PASS: "[green]PASS[/green]",
-    ScenarioStatus.FAIL: "[red]FAIL[/red]",
-    ScenarioStatus.WARN: "[yellow]WARN[/yellow]",
-}
-
 _MD_STATUS = {
     ScenarioStatus.PASS: "✅ PASS",
     ScenarioStatus.FAIL: "❌ FAIL",
     ScenarioStatus.WARN: "⚠️ WARN",
 }
 
-_CONSOLE_MARK = {"passed": "[green]✓[/green]", "failed": "[red]✗[/red]", "inconclusive": "[yellow]?[/yellow]"}
 _MD_MARK = {"passed": "✅", "failed": "❌", "inconclusive": "❔"}
 
 # Pass-rate bands for the headline emoji. A boolean headline (any failure is
@@ -232,6 +227,12 @@ def _label(result: ScenarioResult, msg: ReportMessages) -> str:
     return msg("{name} (trial {trial}/{total})", name=result.name, trial=result.trial, total=result.trials)
 
 
+def _execution_error(result: ScenarioResult) -> str | None:
+    """Snapshot assertions also contribute to failure_reason, but have their own verdicts."""
+    report = result._snapshot_report
+    return report.failure_reason if report is not None else result.failure_reason
+
+
 def summarize(records: list[ScenarioRecord]) -> SummaryStats:
     results = [r.result for r in records]
     seen: dict[str, None] = {}
@@ -248,7 +249,7 @@ def summarize(records: list[ScenarioRecord]) -> SummaryStats:
         criteria_total=sum(len(r.verdicts) for r in results),
         criteria_passed=sum(1 for r in results for v in r.verdicts if v.passed),
         criteria_inconclusive=sum(1 for r in results for v in r.verdicts if v.inconclusive),
-        script_errors=sum(1 for r in results if r.failure_reason and not r.harness_error),
+        script_errors=sum(1 for r in results if not r.harness_error and _execution_error(r)),
         total_time=sum(r.total_time for r in results),
         agent_time=sum(r.agent_time for r in results),
         judge_time=sum(r.judge_time for r in results),
@@ -334,24 +335,27 @@ def _gate_reasons(gate: GateDecision, msg: ReportMessages, redact: Callable[[str
 
 def _gate_summary(gate: GateDecision, msg: ReportMessages) -> list[str]:
     lines = []
-    if gate.pytest_exit_code_before_gate:
-        lines.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
-    return [
-        *lines,
-        msg(
-            "Verification: {verified}/{total} cases (min_verification={minimum:g})",
-            verified=gate.verified,
-            total=gate.total,
-            minimum=gate.min_verification,
-        ),
-        msg(
-            "Ordinary scenarios: {passed}/{verified} verified cases passed (fail_below={fail:g}, warn_below={warn:g})",
-            passed=gate.ordinary_passed,
-            verified=gate.ordinary_verified,
-            fail=gate.fail_below,
-            warn=gate.warn_below,
-        ),
-    ]
+    if gate.total:
+        lines.append(
+            msg(
+                "Verification: {verified}/{total} cases (min_verification={minimum:g})",
+                verified=gate.verified,
+                total=gate.total,
+                minimum=gate.min_verification,
+            )
+        )
+    if gate.ordinary_verified:
+        lines.append(
+            msg(
+                "Ordinary scenarios: {passed}/{verified} verified cases passed "
+                "(fail_below={fail:g}, warn_below={warn:g})",
+                passed=gate.ordinary_passed,
+                verified=gate.ordinary_verified,
+                fail=gate.fail_below,
+                warn=gate.warn_below,
+            )
+        )
+    return lines
 
 
 def _case_lines(gate: GateDecision, msg: ReportMessages, redact: Callable[[str], str] = str) -> list[str]:
@@ -382,122 +386,10 @@ def _case_lines(gate: GateDecision, msg: ReportMessages, redact: Callable[[str],
 
 
 def render_console(records: list[ScenarioRecord], *, gate: GateDecision | None = None, locale: str = "en") -> None:
-    """Final rich table plus a summary line (called from pytest_terminal_summary)."""
-    from rich.console import Console
-    from rich.markup import escape
-    from rich.table import Table
+    """Show one example per affected case, then the run totals and decision."""
+    from simulhausen._console_report import print_console
 
-    msg = ReportMessages(locale)
-    console = Console()
-    if gate is not None:
-        console.print(msg("Suite gate: {status}", status=gate.status.upper()), style="bold")
-        for line in [*_gate_reasons(gate, msg), *_gate_summary(gate, msg), *_case_lines(gate, msg)]:
-            console.print(line, markup=False, highlight=False)
-        if not records:
-            return
-    stats = summarize(records)
-    warn_title = f", WARN {stats.warned}" if stats.warned else ""
-    table = Table(
-        title=msg(
-            "Simulations: {passed}/{judged} passed ({rate:.0f}%)",
-            passed=stats.passed,
-            judged=stats.judged,
-            rate=stats.pass_rate,
-        )
-        + warn_title,
-        show_lines=True,
-        title_style="bold",
-    )
-    table.add_column(msg("Scenario"), overflow="fold")
-    table.add_column(msg("Status"), justify="center")
-    table.add_column(msg("Turns"), justify="right")
-    table.add_column(msg("Time"), justify="right")
-    table.add_column(msg("Tools (in order)"), overflow="fold")
-    table.add_column(msg("Criteria and judge verdicts"), overflow="fold")
-    table.add_column(msg("Dialogue"), overflow="fold", max_width=48)
-
-    for record in records:
-        result = record.result
-        details: list[str] = []
-        report = result._snapshot_report
-        failure_reason = report.failure_reason if report is not None else result.failure_reason
-        if failure_reason:
-            details.append(f"[red]{escape(failure_reason)}[/red]")
-        snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
-        for index, verdict in enumerate(result.verdicts, 1):
-            mark = _CONSOLE_MARK[verdict.status]
-            if (snapshot := snapshots.get(index)) is not None:
-                details.append(f"{mark} {escape(snapshot_title(snapshot, msg))}")
-                details.extend(f"  {escape(line)}" for line in snapshot_details(snapshot, verdict.passed, msg))
-            else:
-                details.append(f"{mark} {escape(verdict.criterion)} [dim]({escape(verdict.reasoning)})[/dim]")
-        if result.judge_score is not None:
-            score = result.judge_score
-            mark = _CONSOLE_MARK["passed" if score.passed else "failed"]
-            label = msg(
-                "judge score {score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold
-            )
-            details.append(f"{mark} {label} [dim]({escape(score.reasoning or '-')})[/dim]")
-        if result.reasoning:
-            details.append(f"[dim]{escape(result.reasoning)}[/dim]")
-        tools = "\n".join(f"{i}. {escape(name)}" for i, name in enumerate(result.tool_calls, 1)) or "-"
-        table.add_row(
-            escape(_label(result, msg)),
-            _CONSOLE_STATUS[result.status],
-            str(result.turns),
-            msg("{seconds:.1f}s", seconds=result.total_time),
-            tools,
-            "\n".join(details) or "-",
-            escape(_chat_history(result.messages)) or "-",
-        )
-
-    console.print()
-    console.print(table)
-    summary = msg(
-        "[bold]Summary:[/bold] pass rate {rate:.0f}% "
-        "([green]{passed} passed[/green] / [red]{failed} failed[/red] of {judged} judged); "
-        "[yellow]{warned} not verified (WARN)[/yellow] of {total} total; "
-        "criteria {criteria_passed}/{criteria_total} passed ({inconclusive} inconclusive); "
-        "turns {turns}; tool calls {calls} ({tools} unique); script/runtime errors {errors}; "
-        "time {time:.1f}s (agent {agent:.1f}s, judge {judge:.1f}s, simulator {simulator:.1f}s)",
-        rate=stats.pass_rate,
-        passed=stats.passed,
-        failed=stats.failed,
-        judged=stats.judged,
-        warned=stats.warned,
-        total=stats.total,
-        criteria_passed=stats.criteria_passed,
-        criteria_total=stats.criteria_total,
-        inconclusive=stats.criteria_inconclusive,
-        turns=stats.turns_total,
-        calls=stats.tool_calls_total,
-        tools=len(stats.unique_tools),
-        errors=stats.script_errors,
-        time=stats.total_time,
-        agent=stats.agent_time,
-        judge=stats.judge_time,
-        simulator=stats.simulator_time,
-    )
-    if stats.usage:
-        summary += "; " + msg("agent usage {usage}", usage=_usage_text(stats.usage, msg))
-    console.print(summary)
-    if stats.reliability:
-        reliability = Table(title=msg("Reliability over trials ({flaky} flaky)", flaky=stats.flaky), title_style="bold")
-        for column in ("Scenario", "Trials", "PASS", "FAIL", "WARN", "Pass rate", "pass^k"):
-            reliability.add_column(
-                msg.text(column), justify="left" if column == "Scenario" else "right", overflow="fold"
-            )
-        for trials in stats.reliability:
-            reliability.add_row(
-                escape(trials.name) + (f" [yellow]({msg('flaky')})[/yellow]" if trials.flaky else ""),
-                str(trials.trials),
-                str(trials.passed),
-                str(trials.failed),
-                str(trials.warned),
-                f"{trials.pass_rate:.0%}" if trials.judged else "-",
-                msg.number(trials.pass_hat(), ".2f") if trials.judged else "-",
-            )
-        console.print(reliability)
+    print_console(records, gate=gate, locale=locale)
 
 
 def _md_escape(text: str) -> str:
@@ -564,7 +456,17 @@ def _comment_url(value: str) -> str:
 
 def _comment_job(budget: CommentBudget, msg: ReportMessages) -> str:
     url = _comment_url(_ci_job_url())
-    return budget.take("\n" + msg("CI job: {url}", url=url) + "\n") if url else ""
+    return budget.take(f"\n[{msg('Open CI job')}](<{url}>)\n") if url else ""
+
+
+def with_artifact_link(comment: str, url: str, *, locale: str = "en", max_bytes: int | None = None) -> str:
+    """Append the archive link after CI uploads it, only if the whole footer fits."""
+    msg = ReportMessages(locale)
+    target = _comment_url(url)
+    if not target:
+        return comment
+    linked = f"{comment.rstrip()}\n\n[{msg('Download report and attempt files')}](<{target}>)\n"
+    return linked if len(linked.encode()) <= comment_max_bytes(max_bytes, locale=locale) else comment
 
 
 def _comment_id(value: str, *, max_chars: int = 80) -> str:
@@ -599,7 +501,7 @@ def _comment_attempt(
             pass
         else:
             url = f"{job.rstrip('/')}/artifacts/browse/{quote(relative.as_posix())}/"
-            return f" ([{label}](<{url}>))", identifier
+            return f" · [{msg('View attempt')}](<{url}>)", identifier
     return (identifier,)
 
 
@@ -611,8 +513,13 @@ def to_comment(
     export_policy: EvidenceExportPolicy | None = None,
     locale: str = "en",
     max_bytes: int | None = None,
+    include_answers: bool = False,
+    full_report_url: str = "",
 ) -> str:
-    """UTF-8 bounded CI comment containing counts, identifiers and links to the evidence."""
+    """Bounded review note. Opt in to dialogue only for reports intended for this audience.
+
+    An export policy always produces an anonymous note, even with include_answers.
+    """
     return _render_comment(
         records,
         gate=gate,
@@ -620,7 +527,198 @@ def to_comment(
         anonymous=export_policy is not None,
         locale=locale,
         max_bytes=max_bytes,
+        include_answers=include_answers,
+        full_report_url=full_report_url,
     )
+
+
+def _review_reason(case: ReviewCase, msg: ReportMessages, *, anonymous: bool) -> str:
+    from simulhausen.diff import _CASE_REASONS
+
+    decision = case.decision
+    if decision and decision.status != "pass":
+        if decision.critical and decision.status == "unverified":
+            return msg("Critical case unverified")
+        if decision.reason in _CASE_REASONS:
+            return msg.text(decision.reason)
+        return msg("Case requires review") if anonymous else _comment_text(decision.reason)
+    if case.failed and case.passed:
+        return msg("Mixed results")
+    if case.failed:
+        return "FAIL"
+    return "WARN"
+
+
+@dataclass
+class _ReviewEntry:
+    """The same case in a full note and in a byte-limited digest."""
+
+    name: str
+    tags: str
+    diagnosis: str
+    evidence: str
+    context: str
+    link: tuple[str, ...]
+
+    def full(self) -> str:
+        title = f"**{self.name}**"
+        if self.tags:
+            title += " · " + self.tags
+        return "\n\n".join(filter(None, (title, self.diagnosis, self.evidence)))
+
+    def digest(self) -> tuple[str, ...]:
+        bare = f"- **{self.name}**"
+        line = f"{bare} · {self.tags}" if self.tags else bare
+        if self.diagnosis:
+            return f"{line}  \n  {self.diagnosis}", f"{bare}  \n  {self.diagnosis}", line, bare
+        return (*(line + ref for ref in self.link if ref), line, bare)
+
+
+def _review_entry(
+    case: ReviewCase,
+    delta: ScenarioDelta | None,
+    msg: ReportMessages,
+    *,
+    index: int,
+    anonymous: bool,
+    artifact_dirs: frozenset[str],
+    include_answers: bool,
+    single: bool,
+) -> _ReviewEntry:
+    attempt = case.example
+    # Node parameters can contain prompts or arguments, even in a public CI job.
+    node = case.test_id.partition("[")[0] if case.test_id and not anonymous else ""
+    if anonymous:
+        name = msg("Case {index}", index=index)
+    elif delta and delta.scenario_id:
+        name = _comment_id(delta.scenario_id)
+    elif case.name:
+        name = _comment_text(case.name[:79] + "…" if len(case.name) > 80 else case.name)
+    else:
+        name = _comment_id(node) if node else msg("(no scenario recorded)")
+
+    reason = _review_reason(case, msg, anonymous=anonymous)
+    change = ""
+    if delta:
+        change = delta._change(msg)
+        if (
+            delta.base
+            and delta.head
+            and delta.base.judged > 1
+            and delta.head.judged > 1
+            and not (delta.base.warned or delta.head.warned)
+        ):
+            change = msg(
+                "Successful attempts: {before} → {after}",
+                before=f"{delta.base.passed}/{delta.base.judged}",
+                after=f"{delta.head.passed}/{delta.head.judged}",
+            )
+        if delta.outcome != "Unchanged":
+            reason = msg.text(delta.outcome)
+        elif case.failed and not case.passed and delta.base and delta.base.failed:
+            reason = msg("Still failing")
+    if case.decision and case.decision.critical and case.decision.status != "pass":
+        reason = _review_reason(case, msg, anonymous=anonymous)
+
+    context = []
+    if not anonymous and delta and delta.scenario_id:
+        identifier = " / ".join(_comment_id(value) for value in (delta.scenario_id, delta.source_id) if value)
+        context.append(f"{msg.text(delta.outcome)}: {identifier}")
+    elif node:
+        context.append(_comment_id(node))
+    if case.decision and case.failed and not case.decision.critical and len(case.attempts) > 1:
+        threshold = msg(
+            "Passed {passed}/{judged} (minimum {minimum:g}%)",
+            passed=case.passed,
+            judged=case.passed + case.failed,
+            minimum=100 * case.decision.trial_pass_rate,
+        )
+        if change:
+            context.append(threshold)
+        else:
+            change = threshold
+    if attempt and attempt.trial and attempt.trials:
+        context.append(msg("Trial {number} of {total}", number=attempt.trial, total=attempt.trials))
+    directory = attempt.artifact_dir if attempt else None
+    attempt_id = attempt.attempt_id if attempt else delta.attempt_id if delta else None
+    refs = _comment_attempt(
+        attempt_id, directory if not anonymous or directory in artifact_dirs else None, msg, opaque_only=anonymous
+    )
+    ref = refs[0]
+    if ref:
+        if context:
+            context[-1] += ref
+        else:
+            context.append(ref.removeprefix(" · ").strip())
+    if delta and (basis := delta._basis_note(msg)):
+        context.append(basis)
+
+    diagnosis = evidence = ""
+    if not anonymous and attempt and attempt.status is ScenarioStatus.FAIL:
+        if story := attempt._snapshot_report:
+            for check in story.checks:
+                if text := snapshot_diagnosis(check, msg):
+                    diagnosis = f"**{_comment_text(text)}**"
+                    break
+        elif include_answers and (pair := exchange(attempt)):
+            explanation, checks = review_explanation(attempt, msg)
+            diagnosis = explanation
+            context.extend(checks)
+            answers = "\n".join(exchange_lines(pair, msg, delta)).rstrip()
+            evidence = answers if single and len(answers) <= 800 else _disclosure(msg("Review answer"), answers)
+            if reference := attempt.answer_reference:
+                evidence += "\n\n" + "\n".join(reference_lines(reference, msg)).rstrip()
+
+    # Keep one label for the transition when the attempt counts tell the story.
+    if delta and delta.outcome == "Newly failing" and change and not (case.decision and case.decision.critical):
+        reason = ""
+    if reason in {"FAIL", msg("Below trial pass threshold")} and diagnosis and single and (change or case.decision):
+        reason = ""
+    if delta and "changed" in delta.basis.values() and reason != msg("Basis changed"):
+        reason = " · ".join(filter(None, [reason, msg("Basis changed")]))
+    tags = " · ".join(filter(None, [reason, change]))
+    if not single and context and not (delta and delta.scenario_id):
+        context.insert(0, f"**{name}**")
+    return _ReviewEntry(name, tags, diagnosis, evidence, "  \n".join(context), refs)
+
+
+def _disclosure(caption: str, content: str) -> str:
+    return f"<details><summary>{caption}</summary>\n\n{content.strip()}\n\n</details>"
+
+
+def _policy_notes(gate: GateDecision, msg: ReportMessages, *, anonymous: bool) -> list[str]:
+    from simulhausen.diff import _POLICY_REASONS
+
+    notes = []
+    if gate.pytest_exit_code_before_gate:
+        notes.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
+    for reason in gate.reasons:
+        if reason.startswith("Critical scenario ") or reason == "All gate thresholds met":
+            continue
+        if reason == "Verification coverage below min_verification":
+            notes.append(
+                msg(
+                    "Verified {verified}/{total} cases (minimum {minimum:g}%)",
+                    verified=gate.verified,
+                    total=gate.total,
+                    minimum=100 * gate.min_verification,
+                )
+            )
+        elif reason in {"Ordinary pass rate below fail_below", "Ordinary pass rate below warn_below"}:
+            limit = gate.fail_below if gate.status == "fail" else gate.warn_below
+            notes.append(
+                msg(
+                    "Ordinary cases: {passed}/{total} passed (minimum {minimum:g}%)",
+                    passed=gate.ordinary_passed,
+                    total=gate.ordinary_verified,
+                    minimum=100 * limit,
+                )
+            )
+        elif reason in _POLICY_REASONS:
+            notes.append(msg.text(reason))
+        elif not anonymous:
+            notes.append(_comment_text(reason))
+    return notes
 
 
 def _render_comment(
@@ -632,117 +730,298 @@ def _render_comment(
     locale: str,
     artifact_dirs: frozenset[str] = frozenset(),
     max_bytes: int | None = None,
+    include_answers: bool = False,
+    full_report_url: str = "",
 ) -> str:
-    from simulhausen.diff import _CASE_REASONS, _POLICY_REASONS
-
     msg = ReportMessages(locale)
     budget = CommentBudget(max_bytes, locale=locale)
-    counts = dict.fromkeys(ScenarioStatus, 0)
-    # Link a case to one observed nonpassing attempt, even if a later trial passed.
-    attempts: dict[tuple[str | None, str | None], ScenarioResult] = {}
-    for record in records:
-        status = record.result.status
-        counts[status] += 1
-        key = record.test_id, record.result.name
-        previous = attempts.get(key)
-        if status is not ScenarioStatus.PASS and (
-            previous is None or (status is ScenarioStatus.FAIL and previous.status is ScenarioStatus.WARN)
-        ):
-            attempts[key] = record.result
+    cases = review_cases(records, gate)
+    affected = [case for case in cases if case.needs_review]
     title = msg("Suite gate: {status}", status=gate.status.upper()) if gate else msg("Simulation results")
+    if gate and gate.pytest_exit_code_before_gate:
+        title = msg("pytest failed") + " · " + title
+    policy = _policy_notes(gate, msg, anonymous=anonymous) if gate else []
+    if cases and not affected and not policy and not comparison:
+        scope = msg("Cases passed: {count}", count=len(cases))
+        if len(cases) == 1 and not anonymous and (name := cases[0].name):
+            scope += " · " + _comment_id(name)
+        heading = budget.take(f"{REPORT_MARKER}\n## {title} · {scope}\n", f"{REPORT_MARKER}\n## {title}\n")
+        return heading + _comment_job(budget, msg)
+
     heading = budget.take(f"{REPORT_MARKER}\n## {title}\n")
     totals = msg(
         "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
-        passed=counts[ScenarioStatus.PASS],
-        failed=counts[ScenarioStatus.FAIL],
-        warned=counts[ScenarioStatus.WARN],
+        passed=sum(c.passed for c in cases),
+        failed=sum(c.failed for c in cases),
+        warned=sum(c.warned for c in cases),
     )
-    totals = budget.take(f"\n{totals}\n")
-    comparison_summary = comparison._comment_summary(budget, msg) if comparison is not None else ""
-    details: list[str] = []
-    if gate is not None:
-        details = [
-            msg(
-                "Verified {verified}/{total} cases (minimum {minimum:g}). "
-                "Ordinary scenarios passed {passed}/{ordinary} (FAIL below {fail:g}, WARN below {warn:g}).",
-                verified=gate.verified,
-                total=gate.total,
-                minimum=gate.min_verification,
-                passed=gate.ordinary_passed,
-                ordinary=gate.ordinary_verified,
-                fail=gate.fail_below,
-                warn=gate.warn_below,
-            ),
-        ]
-        if gate.pytest_exit_code_before_gate:
-            details.append(msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate))
-        # Critical rules are represented by their case decisions below. Suite-level reasons are static labels.
-        policy_reasons = _POLICY_REASONS | {"All gate thresholds met"}
-        details.extend(
-            msg.text(reason) if reason in policy_reasons else _comment_text(reason)
-            for reason in gate.reasons
-            if not reason.startswith("Critical scenario ") and (not anonymous or reason in _POLICY_REASONS)
+    if not cases:
+        totals = ""
+    # Match the current, potentially release-specific ID after diff_reports has joined source UUIDs.
+    deltas = comparison.deltas if comparison else []
+    by_case = {(d.test_id, d.name): d for d in deltas if d.head is not None}
+    rows = [(c, by_case.pop((c.test_id, c.name or ""), None)) for c in affected]
+    # Preserve severity first, then surface new problems ahead of existing ones.
+    rows.sort(key=lambda pair: (pair[0].priority(), pair[1] is None or pair[1].outcome == "Unchanged"))
+    rows.extend(
+        (ReviewCase(d.test_id, d.name), d)
+        for d in deltas
+        if d.outcome != "Unchanged" and (d.head is None or (d.test_id, d.name) in by_case)
+    )
+    # Build the complete audience-safe comment first. A disclosure saves screen space,
+    # never bytes. Stop collecting evidence as soon as the full note cannot fit.
+    entries: list[_ReviewEntry] = []
+    size = 0
+    limit = comment_max_bytes(max_bytes, locale=locale)
+    for i, (case, delta) in enumerate(rows, 1):
+        entry = _review_entry(
+            case,
+            delta,
+            msg,
+            index=i,
+            anonymous=anonymous,
+            artifact_dirs=artifact_dirs,
+            include_answers=include_answers,
+            single=len(rows) == 1,
         )
-        affected = {
-            (case.test_id, case.name): (
-                "Critical case unverified" if case.critical and case.status == "unverified" else case.reason
+        entries.append(entry)
+        size += len(entry.full().encode()) + len(entry.context.encode())
+        if size > limit and i >= MAX_COMMENT_CASES:
+            break
+
+    job_url = _comment_url(_ci_job_url())
+    job = f"[{msg('Open CI job')}](<{job_url}>)" if job_url else ""
+    if len(entries) == len(rows):
+        full_heading = heading
+        primary = [entry.full() for entry in entries[:MAX_COMMENT_CASES]]
+        if extra := entries[MAX_COMMENT_CASES:]:
+            primary.append(
+                _disclosure(msg("More cases ({count})", count=len(extra)), "\n\n".join(e.full() for e in extra))
             )
-            for case in sorted(gate.cases, key=lambda case: not case.critical)
-            if case.status != "pass"
-        }
-    else:
-        affected = {key: attempt.status.value.upper() for key, attempt in attempts.items()}
-    rows = []
-    has_diagnosis = False
-    for index, ((test_id, name), reason) in enumerate(list(affected.items())[:MAX_COMMENT_CASES], 1):
-        # A pytest parameter ID can contain the raw prompt or arguments supplied to the test.
-        public_id = test_id.partition("[")[0] if test_id else None
-        case_id = " / ".join(_comment_id(value) for value in (public_id, name) if value is not None)
-        if anonymous:
-            case_id = msg("Case {index}", index=index)
-            if gate is not None and reason not in _CASE_REASONS | {"Critical case unverified"}:
-                reason = msg("Case requires review")
-        if reason in _CASE_REASONS or reason == "Critical case unverified":
-            reason = msg.text(reason)
+        context = [entry.context for entry in entries if entry.context]
+        if len(entries) == 1:
+            entry = entries[0]
+            failed = (
+                (gate.pytest_exit_code_before_gate or gate.status == "fail")
+                if gate
+                else any(c.failed for c in affected)
+            )
+            icon = "❌" if failed else "⚠️" if affected or (gate and gate.status == "warn") else "✅"
+            status = " · ".join(filter(None, [f"**{title}**", entry.tags]))
+            full_heading = f"{REPORT_MARKER}\n## {icon} {entry.name}"
+            primary = [status, entry.diagnosis, entry.evidence]
+            if len(cases) > 1:
+                primary.append(totals)
+            elif totals:
+                context.append(totals)
+            context.extend(policy)
         else:
-            reason = _comment_text(reason)
-        attempt = attempts.get((test_id, name))
-        attempt_ref = (
-            _comment_attempt(
-                attempt.attempt_id,
-                attempt.artifact_dir if not anonymous or attempt.artifact_dir in artifact_dirs else None,
-                msg,
-                opaque_only=anonymous,
+            primary.extend([totals, *policy])
+        caption = msg("Run details")
+        if comparison:
+            context.append(f"### {msg('Compared with baseline')}\n\n{comparison.summary(locale=locale)}")
+            if any("changed" in d.basis.values() for d in deltas):
+                caption = msg("Run details · comparison conditions changed")
+            elif any("unknown" in d.basis.values() for d in deltas):
+                caption = msg("Run details · comparison conditions incomplete")
+            ordered = [d for _, d in rows if d is not None]
+            ordered.extend(d for d in by_case.values() if d.outcome == "Unchanged")
+            timings = comparison._latency_rows(msg, encode=_comment_id, anonymous=anonymous, compact_order=ordered)
+            if timing := "\n".join("- " + msg("Median reply latency: {comparison}", comparison=t) for t in timings):
+                context.append(f"**{msg('Median target reply latency')}**\n\n{timing}")
+        if context:
+            primary.append(_disclosure(caption, "\n\n".join(context)))
+        complete = "\n\n".join(section.strip() for section in [full_heading, *primary, job] if section) + "\n"
+        if len(complete.encode()) > limit:
+            for entry in entries[:MAX_COMMENT_CASES]:
+                if len(entry.link) == 2:
+                    complete = complete.replace(entry.link[0], entry.link[1], 1)
+        if len(complete.encode()) <= limit:
+            return complete
+
+    # Digest: reserve the destination and an explicit omission notice before the cases.
+    url = _comment_url(full_report_url)
+    destination = f"[{msg('Full report')}](<{url}>)" if url else job
+    notice = msg("Shortened report")
+    totals = budget.take(f"\n{totals}\n") if len(rows) != 1 and totals else ""
+    if entries:
+        # A long artifact URL must never displace the first diagnosis.
+        first = entries[0].digest()
+        preserve = min(len(first[0].encode()), 220) + 2
+        if limit - len((heading + totals + notice + destination).encode()) < preserve:
+            destination = ""
+    footer = budget.take(f"\n{notice} · {destination}\n") if destination else budget.take(f"\n{notice}\n")
+    detail = budget.take_cases(
+        [entry.digest() for entry in entries[:MAX_COMMENT_CASES]],
+        total=len(rows),
+        omitted=lambda count: msg("{count} additional cases in the full report", count=count),
+    )
+    if len(rows) == 1 and detail:
+        return heading + detail + footer
+    gate_info = "".join(budget.take(f"\n{note}\n") for note in policy)
+    return heading + detail + gate_info + totals + footer
+
+
+def _markdown_case(
+    case: ReviewCase,
+    example: ScenarioResult | None,
+    msg: ReportMessages,
+    redact: Callable[[str], str],
+    delta: ScenarioDelta | None,
+) -> list[str]:
+    """Introduce a case with its representative attempt, keeping their outcomes distinct."""
+    from simulhausen.diff import _CASE_REASONS
+
+    decision = case.decision
+    name = _label(example, msg) if example else case.name or msg("(no scenario recorded)")
+    status = _MD_STATUS[example.status] if example else _MD_STATUS[ScenarioStatus.WARN]
+    if decision and decision.status == "unverified" and (not example or example.success):
+        status = "⚠️ " + msg("UNVERIFIED")
+    title = f"### {status} · <b>{_comment_text(redact(name))}</b>"
+    if decision and decision.critical:
+        title += f" · {msg('critical')}"
+    if case.failed and case.passed:
+        title += f" · {msg('Mixed results')}"
+    lines = [title, ""]
+    context = []
+    if case.test_id and not example:
+        context.append(f"<code>{_comment_text(redact(case.test_id))}</code>")
+    if len(case.attempts) > 1 and (not delta or (case.passed and case.failed)):
+        context.append(
+            msg(
+                "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
+                passed=case.passed,
+                failed=case.failed,
+                warned=case.warned,
             )
-            if attempt
-            else ("",)
         )
-        variants = tuple(f"- {reason}: {case_id}{reference}" for reference in attempt_ref)
-        if not anonymous and attempt and attempt.status is ScenarioStatus.FAIL and (story := attempt._snapshot_report):
-            for check in story.checks:
-                if diagnosis := snapshot_diagnosis(check, msg):
-                    lead = f"- **{_comment_text(diagnosis)}**"
-                    variants = (*(f"{lead} · {case_id}{ref}" for ref in attempt_ref), lead, *variants)
-                    has_diagnosis = True
-                    break
-        rows.append(variants)
-    job = "" if has_diagnosis else _comment_job(budget, msg)
-    case_details = budget.take_cases(
-        rows, total=len(affected), omitted=lambda count: msg("{count} additional cases in the full report", count=count)
-    )
-    if has_diagnosis:
-        job = _comment_job(budget, msg)
-    comparison_details = (
-        comparison._comment_details(budget, msg, anonymous=anonymous, artifact_dirs=artifact_dirs)
-        if comparison is not None and comparison_summary
-        else ""
-    )
-    gate_info = ""
-    for detail in details:
-        gate_info += budget.take(("" if gate_info else "\n") + detail + "\n")
-    if has_diagnosis:
-        return heading + case_details + totals + gate_info + comparison_summary + comparison_details + job
-    return heading + gate_info + totals + case_details + comparison_summary + comparison_details + job
+    if decision and (not example or decision.status != example.status or decision.reason not in _CASE_REASONS):
+        reason = redact(decision.reason)
+        if reason == decision.reason and reason in _CASE_REASONS:
+            reason = redact(msg.text(reason))
+        context.append(
+            msg(
+                "Case decision: {status} ({reason})",
+                status=msg.text(decision.status.upper()),
+                reason=_inline_text(reason),
+            )
+        )
+        if decision.reason in {"Below trial pass threshold", "Trial pass threshold met"} and len(case.attempts) > 1:
+            context.append(msg("Required pass rate: {rate:g}%", rate=decision.trial_pass_rate * 100))
+        if decision.missing:
+            context.append(msg("Missing attempts: {count}", count=decision.missing))
+    if context:
+        lines += ["  \n".join(context), ""]
+    if delta is not None:
+        change = delta._change(msg)
+        lines += [f"**{msg('Compared with baseline')}** · {_inline_text(redact(change))}"]
+        if note := delta._basis_note(msg):
+            lines += ["", f"_{_inline_text(redact(note))}_"]
+        lines.append("")
+    return lines
+
+
+def _markdown_attempt(
+    result: ScenarioResult,
+    msg: ReportMessages,
+    redactor: _Redactor | None,
+    *,
+    featured: bool = False,
+    delta: ScenarioDelta | None = None,
+    test_id: str | None = None,
+) -> list[str]:
+    """Show the problem once, with the full set of checks and transcript one disclosure away."""
+    redact = redactor.text if redactor is not None else str
+    reasoning = redactor.reasoning if redactor is not None else str
+    dialogue = redactor.dialogue if redactor is not None else str
+    visible: list[str] = []
+    details: list[str] = []
+    if test_id:
+        details += [f"<code>{_comment_text(redact(test_id))}</code>", ""]
+    if result.attempt_id:
+        identifier = f"<code>{_comment_text(redact(result.attempt_id))}</code>"
+        details += [msg("attempt {identifier}", identifier=identifier), ""]
+    if error := _execution_error(result):
+        target = visible if featured else details
+        target.extend(_failure_block(redact(error), msg, harness_error=result.harness_error))
+    card = []
+    if featured and result.status is ScenarioStatus.FAIL:
+        card = answer_card(result, msg, delta=delta, redactor=redactor)
+        visible += card
+    if result.reasoning:
+        target = visible if featured and not card and not result.verdicts and not error else details
+        target += [f"**{msg('Judge summary')}:** _{_inline_text(reasoning(result.reasoning))}_", ""]
+    if result.judge_score is not None:
+        score = result.judge_score
+        score_reason = f" (_{_inline_text(reasoning(score.reasoning))}_)" if score.reasoning else ""
+        score_display = msg("{score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold)
+        mark = _MD_MARK["passed" if score.passed else "failed"]
+        details += [f"**{msg('Judge score')}:** {mark} {score_display}{score_reason}", ""]
+        if featured and not score.passed and (not card or result.failed_criteria):
+            visible += [f"**{msg('Judge score')}:** {score_display}{score_reason}", ""]
+
+    report = result._snapshot_report
+    snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
+    stages: list[tuple[int, str]] = []
+    criteria: list[str] = []
+    problems: list[str] = []
+    for index, verdict in enumerate(result.verdicts, 1):
+        mark = _MD_MARK[verdict.status]
+        if (snapshot := snapshots.get(index)) is not None:
+            title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
+            where = " " + msg("(script[{step}])", step=snapshot.step) if snapshot.step is not None else ""
+            values = snapshot_details(snapshot, verdict.passed, msg, markdown=True, redactor=redactor)
+            criteria += [f"- {mark} {title}{where}", *values]
+            stage = None if redactor else snapshot_stage(snapshot, verdict.status, msg)
+            if stage and snapshot.capture_step is not None:
+                line = f"- {mark} {stage}"
+                if verdict.failed and values:
+                    line += " " + values[0].removeprefix("  - ")
+                stages.append((snapshot.capture_step, line))
+            elif not verdict.passed:
+                problems += [f"- {mark} {title}", *values[:1]]
+        else:
+            criterion = _inline_text(redact(verdict.criterion))
+            explanation = reasoning(verdict.reasoning)
+            criteria.append(f"- {mark} {criterion}: _{_inline_text(explanation)}_")
+            if featured and not verdict.passed and not (card and verdict.failed):
+                if len(explanation) > FAILURE_REASON_LIMIT:
+                    explanation = explanation[:FAILURE_REASON_LIMIT] + msg("… (truncated)")
+                problems.append(f"- {mark} {criterion}: _{_inline_text(explanation)}_")
+    if stages:
+        target = visible if featured else details
+        target += [f"**{msg('What happened')}**", "", *(line for _, line in sorted(stages, key=lambda s: s[0])), ""]
+    if featured and problems:
+        visible += [*problems, ""]
+    if criteria:
+        details += [f"**{msg('Criteria')}:**", *criteria]
+    if result.tool_calls:
+        details += [
+            "",
+            f"**{msg('Tools')}:** " + " → ".join(f"`{_inline_text(redact(name))}`" for name in result.tool_calls),
+        ]
+    if result.usage:
+        details += ["", f"**{msg('Agent usage')}:** {_usage_text(result.usage, msg)}"]
+    details.extend(target_timing_lines(result.target_calls, msg, redact=redact, replayed=result.target_calls_replayed))
+    if history := _chat_history(result.messages, redact=redact, dialogue=dialogue):
+        ticks = max((len(run) for run in re.findall(r"`{3,}", history)), default=2)
+        fence = "`" * (ticks + 1)
+        details += ["", f"**{msg('Dialogue')}:**", "", fence + "text", history, fence]
+    if not details:
+        return visible
+    turns = msg("{count} turn(s)", count=result.turns)
+    count = _criteria_count(result) if result.verdicts else "—"
+    return [
+        *visible,
+        "<details>",
+        f"<summary>{_MD_STATUS[result.status]} ({count}) · "
+        f"<b>{_inline_text(redact(_label(result, msg)))}</b> · {turns}</summary>",
+        "",
+        *details,
+        "",
+        "</details>",
+        "",
+    ]
 
 
 def to_markdown(
@@ -753,11 +1032,7 @@ def to_markdown(
     comparison: ReportDiff | None = None,
     locale: str = "en",
 ) -> str:
-    """Markdown for a pull/merge request comment (GitHub and GitLab flavours).
-
-    An overview table, every scenario's details (criteria, tools, dialogue)
-    folded under one <details> block, and a summary table at the end.
-    """
+    """Detailed Markdown for GitHub and GitLab, with one example per affected case."""
     redactor = export_policy._redactor() if export_policy else None
     if redactor is not None:
         redactor.observe(_report_payload(records, evidence=True, gate=gate))
@@ -775,37 +1050,65 @@ def _render_markdown(
 ) -> str:
     msg = ReportMessages(locale)
     redact = redactor.text if redactor is not None else str
-    reasoning = redactor.reasoning if redactor is not None else str
-    dialogue = redactor.dialogue if redactor is not None else str
     stats = summarize(records)
-    warn_part = f" · ⚠️ WARN {stats.warned}" if stats.warned else ""
-    lines = [
-        REPORT_MARKER,
-        (
-            f"## 🤖 {msg('Simulations')}: {status_emoji(stats)} {stats.pass_rate:.0f}% {progress_bar(stats)}"
-            f" · PASS {stats.passed} / FAIL {stats.failed}{warn_part}"
-        ),
-        "",
-    ]
+    title = (
+        msg("Suite gate: {status}", status=gate.status.upper())
+        if gate
+        else f"{msg('Simulations')}: PASS {stats.passed} / FAIL {stats.failed} · WARN {stats.warned}"
+    )
+    if gate and gate.pytest_exit_code_before_gate:
+        title = msg("pytest failed") + " · " + title
+    lines = [REPORT_MARKER, f"## {title}", ""]
+    policy_details = []
+    if gate:
+        if gate.pytest_exit_code_before_gate:
+            lines += [msg("Pytest exit code before gate: {code}", code=gate.pytest_exit_code_before_gate), ""]
+        for reason, line in zip(gate.reasons, _gate_reasons(gate, msg, redact), strict=True):
+            # Each critical case already leads with its decision and the failed check below.
+            target = policy_details if reason.startswith(("Critical scenario ", "Ordinary pass rate below ")) else lines
+            target.append(f"- {_md_escape(_inline_text(line))}")
+        if lines[-1]:
+            lines.append("")
+    if not stats.judged:
+        lines += [msg("Pass rate unavailable. No attempts were judged."), ""]
+    cases = review_cases(records, gate)
+    deltas = {(d.test_id, d.name): d for d in comparison.deltas if d.head is not None} if comparison else {}
+    remaining = []
+    for case in cases:
+        example = case.example
+        if case.needs_review or len(cases) == 1:
+            delta = deltas.get((case.test_id, case.name))
+            lines += _markdown_case(case, example, msg, redact, delta)
+            if example:
+                lines += _markdown_attempt(example, msg, redactor, featured=True, delta=delta, test_id=case.test_id)
+                attempts = case.attempts.copy()
+                attempts.remove(example)
+                remaining.extend(attempts)
+        else:
+            remaining.extend(case.attempts)
+    if gate and len(cases) != 1:
+        lines += [
+            msg(
+                "Attempts: {passed} PASS, {failed} FAIL, {warned} WARN.",
+                passed=stats.passed,
+                failed=stats.failed,
+                warned=stats.warned,
+            ),
+            "",
+        ]
+    if job_url := _ci_job_url():
+        lines += [msg("CI job: {url}", url=job_url), ""]
     if gate is not None:
-        lines[1:1] = [
-            "## " + msg("Suite gate: {status}", status=gate.status.upper()),
-            "",
-            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_reasons(gate, msg, redact)),
-            *(f"- {_md_escape(_html_escape(line))}" for line in _gate_summary(gate, msg)),
-            "",
+        lines += [
             f"<details><summary>{msg('Case decisions')}</summary>",
             "",
-            *(f"- {_md_escape(_html_escape(line))}" for line in _case_lines(gate, msg, redact)),
+            *policy_details,
+            *(f"- {_md_escape(_inline_text(line))}" for line in _gate_summary(gate, msg)),
+            *(f"- {_md_escape(_inline_text(line))}" for line in _case_lines(gate, msg, redact)),
             "",
             "</details>",
             "",
         ]
-    if comparison is not None:
-        lines.extend(comparison.latency_markdown(msg, anonymous=redactor is not None))
-    if job_url := _ci_job_url():
-        lines += [msg("CI job: {url}", url=job_url), ""]
-
     lines += [
         "<details>",
         f"<summary>📋 <b>{msg('Scenario overview')}</b> ({stats.total})</summary>",
@@ -818,82 +1121,31 @@ def _render_markdown(
         tools = " → ".join(f"`{_inline_text(redact(name))}`" for name in result.tool_calls) or "-"
         lines.append(
             f"| {_md_escape(_inline_text(redact(_label(result, msg))))} | {_MD_STATUS[result.status]} "
-            f"| {_criteria_count(result)} "
+            f"| {_criteria_count(result) if result.verdicts else '—'} "
             f"| {result.turns} | {msg('{seconds:.1f}s', seconds=result.total_time)} | {tools} |"
         )
     lines += ["", "</details>", ""]
 
-    # Per-scenario sections go under one more <details>: with 40+ scenarios the
-    # comment unfolded into a wall of headings that buried the overview and summary.
-    lines += ["<details>", f"<summary>🔍 <b>{msg('Detailed results')}</b> ({stats.total})</summary>", ""]
-    for record in records:
-        result = record.result
-        turns = msg("{count} turn(s)", count=result.turns)
-        lines += [
-            "<details>",
-            (
-                f"<summary>{_MD_STATUS[result.status]} ({_criteria_count(result)}) · "
-                f"<b>{_inline_text(redact(_label(result, msg)))}</b> · {turns}</summary>"
-            ),
-            "",
-        ]
-        report = result._snapshot_report
-        failure_reason = report.failure_reason if report is not None else result.failure_reason
-        if failure_reason:
-            lines += _failure_block(redact(failure_reason), msg, harness_error=result.harness_error)
-        if result.reasoning:
-            lines += [f"**{msg('Judge summary')}:** _{_inline_text(reasoning(result.reasoning))}_", ""]
-        if result.judge_score is not None:
-            score = result.judge_score
-            score_reason = f" (_{_inline_text(reasoning(score.reasoning))}_)" if score.reasoning else ""
-            score_display = msg("{score}/10 (threshold {threshold})", score=score.raw_score, threshold=score.threshold)
-            mark = _MD_MARK["passed" if score.passed else "failed"]
-            lines += [f"**{msg('Judge score')}:** {mark} {score_display}{score_reason}", ""]
-        if result.verdicts:
-            criteria_lines: list[str] = []
-            snapshot_lines: list[str] = []
-            stages: list[tuple[int, str]] = []
-            snapshots = {check.number + report.criterion_count: check for check in report.checks} if report else {}
-            for index, verdict in enumerate(result.verdicts, 1):
-                mark = _MD_MARK[verdict.status]
-                if (snapshot := snapshots.get(index)) is not None:
-                    title = snapshot_title(snapshot, msg, markdown=True, redact=redact)
-                    where = " " + msg("(script[{step}])", step=snapshot.step) if snapshot.step is not None else ""
-                    check_lines = criteria_lines
-                    if (
-                        redactor is None
-                        and snapshot.capture_step is not None
-                        and (stage := snapshot_stage(snapshot, verdict.status, msg))
-                    ):
-                        stages.append((snapshot.capture_step, f"- {mark} {stage}"))
-                        check_lines = snapshot_lines
-                    check_lines.append(f"- {mark} {title}{where}")
-                    check_lines.extend(
-                        snapshot_details(snapshot, verdict.passed, msg, markdown=True, redactor=redactor)
-                    )
-                else:
-                    criterion = _inline_text(redact(verdict.criterion))
-                    explanation = _inline_text(reasoning(verdict.reasoning))
-                    criteria_lines.append(f"- {mark} {criterion}: _{explanation}_")
-            if criteria_lines:
-                lines += [f"**{msg('Criteria')}:**", *criteria_lines]
-            lines += snapshot_timeline(stages, snapshot_lines, msg, heading=f"**{msg('What happened')}**")
-        if result.tool_calls:
+    if remaining:
+        lines += ["<details>", f"<summary>🔍 <b>{msg('Detailed results')}</b> ({len(remaining)})</summary>", ""]
+        for result in remaining:
+            lines += _markdown_attempt(result, msg, redactor)
+        lines += ["</details>", ""]
+
+    if comparison:
+        lines += ["### " + msg("Compared with baseline"), "", comparison.summary(locale=locale), ""]
+        if note := comparison._basis_summary(msg):
+            lines += [note, ""]
+        if timing := comparison.latency_markdown(msg, anonymous=redactor is not None):
             lines += [
+                f"<details><summary>{msg('Median target reply latency')}</summary>",
                 "",
-                f"**{msg('Tools')}:** " + " → ".join(f"`{_inline_text(redact(name))}`" for name in result.tool_calls),
+                msg("Reply times do not affect the suite gate."),
+                "",
+                *timing[2:],
+                "</details>",
+                "",
             ]
-        if result.usage:
-            lines += ["", f"**{msg('Agent usage')}:** {_usage_text(result.usage, msg)}"]
-        lines.extend(
-            target_timing_lines(result.target_calls, msg, redact=redact, replayed=result.target_calls_replayed)
-        )
-        if history := _chat_history(result.messages, redact=redact, dialogue=dialogue):
-            ticks = max((len(run) for run in re.findall(r"`{3,}", history)), default=2)
-            fence = "`" * (ticks + 1)
-            lines += ["", f"**{msg('Dialogue')}:**", "", fence + "text", history, fence]
-        lines += ["", "</details>", ""]
-    lines += ["</details>", ""]
 
     if stats.reliability:
         counts = msg("{scenarios} scenario(s), {flaky} flaky", scenarios=len(stats.reliability), flaky=stats.flaky)
@@ -922,7 +1174,7 @@ def _render_markdown(
 
     unique_tools = ", ".join(f"`{_inline_text(redact(t))}`" for t in stats.unique_tools) or "-"
     lines += [
-        "### 📊 " + msg("Summary"),
+        f"<details><summary>📊 {msg('Summary')}</summary>",
         "",
         _table_row(msg("Metric"), msg("Value")),
         "|---|---|",
@@ -934,7 +1186,9 @@ def _render_markdown(
                 passed=stats.passed,
                 failed=stats.failed,
                 judged=stats.judged,
-            ),
+            )
+            if stats.judged
+            else "—",
         ),
         _table_row(
             msg("⚠️ WARN (not verified)"),
@@ -951,7 +1205,9 @@ def _render_markdown(
                 passed=stats.criteria_passed,
                 total=stats.criteria_total,
                 inconclusive=stats.criteria_inconclusive,
-            ),
+            )
+            if stats.criteria_total
+            else "—",
         ),
         _table_row(msg("Dialogue turns"), str(stats.turns_total)),
         _table_row(
@@ -984,7 +1240,7 @@ def _render_markdown(
                 ),
             )
         )
-    lines.append("")
+    lines += ["", "</details>", ""]
     return "\n".join(lines)
 
 
@@ -1101,6 +1357,11 @@ def serialize_records(
             if _snapshot_details and record.result._snapshot_report is not None
             else {}
         )
+        | (
+            {"_answer_reference": record.result.answer_reference.model_dump(mode="json")}
+            if _snapshot_details and record.result.answer_reference is not None
+            else {}
+        )
         for record in records
     ]
 
@@ -1111,15 +1372,24 @@ def _optional_str(value: object) -> str | None:
 
 def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
     """Rebuild records received from a pytest-xdist worker."""
+    from simulhausen.types import AnswerReference
+
     records: list[ScenarioRecord] = []
     for item in payload:
         judge_score = item.get("judge_score")
         snapshot_report = item.get("_snapshot_report")
+        answer_reference = item.get("_answer_reference")
         usage, trial, trials = item.get("usage"), item.get("trial"), item.get("trials")
-        messages: list[Message] = [
-            {"role": "assistant" if message["role"] == "assistant" else "user", "content": str(message["content"])}
-            for message in item.get("messages") or []
-        ]
+        messages: list[Message] = []
+        for raw in item.get("messages") or []:
+            message: Message = {
+                "role": "assistant" if raw["role"] == "assistant" else "user",
+                "content": str(raw["content"]),
+            }
+            # A background event must not turn into a user question on the controller.
+            if raw.get("kind") in ("message", "event"):
+                message["kind"] = raw["kind"]
+            messages.append(message)
         records.append(
             ScenarioRecord(
                 test_id=_optional_str(item.get("test_id")),
@@ -1151,6 +1421,9 @@ def deserialize_records(payload: list[dict[str, Any]]) -> list[ScenarioRecord]:
                     trials=int(trials) if trials is not None else None,
                     _snapshot_report=_SnapshotReport.model_validate(snapshot_report)
                     if snapshot_report is not None
+                    else None,
+                    answer_reference=AnswerReference.model_validate(answer_reference)
+                    if answer_reference is not None
                     else None,
                 ),
             )

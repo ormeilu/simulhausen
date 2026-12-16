@@ -244,4 +244,4 @@ def test_offline_release_note_matches_sources_and_marks_changed_criteria(
     failed = next(attempt for attempt in attempts if attempt["status"] == "fail")
     artifact_dir = failed["artifact_dir"]
     assert (bundle.path / artifact_dir / "simulhausen-result.json").is_file()
-    assert note.count(f"(<{job_url}/artifacts/browse/{artifact_dir}/>)") == 2
+    assert note.count(f"(<{job_url}/artifacts/browse/{artifact_dir}/>)") == 1

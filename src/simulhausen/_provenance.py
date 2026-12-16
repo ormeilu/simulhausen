@@ -44,6 +44,7 @@ def declaration_provenance(spec: ScenarioSpec) -> dict[str, str]:
             "target",
             "score_threshold",
             "additional_context",
+            "answer_reference",
             "judge_model",
         },
     )

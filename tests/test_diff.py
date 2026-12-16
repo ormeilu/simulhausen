@@ -569,10 +569,11 @@ def test_cli_note_is_bounded_and_excludes_evidence(tmp_path: Path, monkeypatch: 
     text = comment.read_text()
     assert text.startswith(DIFF_MARKER)
     assert "7 newly failing" in text
-    assert text.count("\n- Newly failing") == 5
-    assert "2 additional cases" in text
+    assert text.count("\n- Newly failing") == 7
+    assert "additional cases" not in text
+    assert "attempt-6" in text
     assert "<code>&lt;case 0&gt;</code>" in text
-    assert "CI job: https://gitlab.example/jobs/42" in text
+    assert "[Open CI job](<https://gitlab.example/jobs/42>)" in text
     assert "attempt-0" in text
     assert "DATA" not in text
     assert "ERRORDATA" in md.read_text()

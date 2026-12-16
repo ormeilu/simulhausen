@@ -12,6 +12,8 @@ from uuid import uuid4
 import pytest
 
 from simulhausen._provenance import declaration_provenance, observed_provenance
+from simulhausen._report_locale import ReportMessages
+from simulhausen._snapshot_report import failure_summary
 from simulhausen.events import _capture_event_streams, event_streams
 from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.judge import write_judge_outputs
@@ -25,6 +27,22 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from simulhausen.harbor.spec import ScenarioSpec
+    from simulhausen.types import ScenarioResult
+
+
+def _failure(result: ScenarioResult, msg: ReportMessages) -> str:
+    """Leave snapshot values to the structured summary. Keep unrelated errors intact."""
+    report = result._snapshot_report
+    if report is None:
+        return result.failure_summary()
+    failed = [
+        msg("Snapshot {snapshot}", snapshot=check.snapshot)
+        for check in report.checks
+        if result.verdicts[report.criterion_count + check.number - 1].failed
+    ]
+    if not failed:
+        return result.failure_summary()
+    return "\n".join(filter(None, [failure_summary(result), *failed]))
 
 
 def add_artifact_option(group: pytest.OptionGroup) -> None:
@@ -36,8 +54,8 @@ def add_artifact_option(group: pytest.OptionGroup) -> None:
     )
 
 
-def announce_stream(path: Path) -> None:
-    print(f"Simulation events: {path}", flush=True)
+def announce_stream(msg: ReportMessages, path: Path) -> None:
+    print(msg("Simulation events: {path}", path=path), flush=True)
 
 
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.File | None:
@@ -80,6 +98,7 @@ class ScenarioItem(pytest.Item):
         count = self.published_attempts or self.config.getoption("--sim-trials") or 1
         artifacts: Path | None = self.config.getoption("--sim-artifacts")
         locale = self.config.getoption("--sim-locale")
+        msg = ReportMessages(locale)
         export = self.config.stash.get(EXPORT, None)
         failures = []
         for trial in range(1, count + 1):
@@ -89,10 +108,12 @@ class ScenarioItem(pytest.Item):
             legacy = output if export is None else None
             if legacy is not None:
                 legacy.mkdir(mode=0o700, parents=True)
-                print(f"Trial {trial}/{count}: {legacy}", flush=True)
+                print(msg("Trial {trial}/{total}: {status}", trial=trial, total=count, status=legacy), flush=True)
             with export.capture() if export is not None else nullcontext():
                 with (
-                    event_streams(legacy / "events", on_open=announce_stream) if legacy else nullcontext(),
+                    event_streams(legacy / "events", on_open=partial(announce_stream, msg))
+                    if legacy
+                    else nullcontext(),
                     _capture_event_streams() if export is not None and output else nullcontext({}) as events,
                 ):
                     judgement = await play_and_judge(
@@ -110,7 +131,8 @@ class ScenarioItem(pytest.Item):
                 result.artifact_dir = str(output)
             if legacy is not None:
                 write_judge_outputs(legacy, judgement, locale=locale)
-            if not result.success:
-                failures.append(f"Trial {trial}/{count}: {result.failure_summary()}")
-        if failures and self.published_attempts is None and not self.config.getoption("--sim-gate"):
+            if not result.success and self.published_attempts is None and not self.config.getoption("--sim-gate"):
+                reason = msg("Outcome: {status}", status=result.status.upper()) if export else _failure(result, msg)
+                failures.append(msg("Trial {trial}/{total}: {status}", trial=trial, total=count, status=reason))
+        if failures:
             pytest.fail("\n".join(failures), pytrace=False)

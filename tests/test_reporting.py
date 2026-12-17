@@ -3,10 +3,9 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 
 import simulhausen as sim
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.policy import CaseRule, GatePolicy, evaluate
 from simulhausen.reporting import (
     FAILURE_REASON_LIMIT,

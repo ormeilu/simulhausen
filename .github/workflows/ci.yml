@@ -207,7 +207,33 @@ jobs:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.2.0
       - run: uv build
-      - name: Smoke-test the wheel
-        run: uv run --isolated --no-project --with dist/*.whl python -c "import simulhausen; print(simulhausen.__version__)"
-      - name: A plain install brings neither Harbor nor litellm
-        run: uv run --isolated --no-project --with dist/*.whl python -c "import importlib.util as u; assert not (u.find_spec('harbor') or u.find_spec('litellm'))"
+      - name: Check the base wheel without any framework or HTTP client
+        run: |
+          uv run --isolated --no-project --with dist/*.whl python -I - <<'PY'
+          from importlib.util import find_spec
+          import simulhausen
+          print(simulhausen.__version__, simulhausen.__file__)
+          for name in ("agno", "httpx", "harbor", "litellm", "langchain", "openai", "anthropic"):
+              assert find_spec(name) is None, name
+          PY
+      - name: Exercise helpers, reports and replay with only the base wheel and pytest
+        run: >-
+          uv run --isolated --no-project --with dist/*.whl --with pytest --with pytest-asyncio
+          python -m pytest -o addopts= -p no:simulhausen -q
+          tests/test_model_provider.py tests/test_types.py tests/test_portable_evidence.py
+          tests/test_trajectory.py tests/test_reporting.py tests/test_harbor_transcript.py
+          tests/test_registered_checks.py tests/test_scenario_sdk.py
+      - name: Run both entry points without a framework
+        env:
+          PYTHONPATH: examples
+        run: |
+          uv run --isolated --no-project --with dist/*.whl --with pytest --with pytest-asyncio \
+            python -m pytest -q examples/refund-once.toml --sim-gate=examples/refund-gate.toml --sim-locale=ru
+          uv run --isolated --no-project --with dist/*.whl \
+            simulhausen harbor run --scenario examples/refund-once.toml --out "$RUNNER_TEMP/refund"
+      - name: Exercise HTTP targets and model providers without Agno
+        run: >-
+          uv run --isolated --no-project --with "simulhausen[http] @ $(echo dist/*.whl)"
+          --with pytest --with pytest-asyncio --with pytest-mock
+          python -m pytest -o addopts= -p no:simulhausen -q
+          tests/test_http_models.py tests/test_http_adapters.py tests/test_adapter_independence.py

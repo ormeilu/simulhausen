@@ -19,8 +19,8 @@ from simulhausen.harbor.paths import (
 from simulhausen.harbor.transcript import (
     FILTERED_TRANSCRIPT_FORMAT,
     Transcript,
+    _trajectory,
     _transcript_markdown,
-    trajectory,
     write_json,
     write_text,
 )
@@ -108,7 +108,7 @@ def _publish_attempt(out_dir: Path, captured: _AttemptInput, redactor: _Redactor
         if visible != transcript:
             visible["format"] = FILTERED_TRANSCRIPT_FORMAT
         payloads[TRANSCRIPT_FILE] = visible
-        payloads[TRAJECTORY_FILE] = redactor.project(trajectory(Transcript.model_validate(transcript)))
+        payloads[TRAJECTORY_FILE] = _trajectory(Transcript.model_validate(transcript), project=redactor.project)
         texts[TRANSCRIPT_MARKDOWN_FILE] = _render_attempt_markdown(
             redactor, visible, result, captured["snapshot_report"], msg
         )

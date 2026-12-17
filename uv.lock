@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -2382,18 +2382,27 @@ wheels = [
 name = "simulhausen"
 version = "0.6.0"
 source = { editable = "." }
+default-groups = ["agno", "dev", "harbor", "just"]
 dependencies = [
-    { name = "agno" },
     { name = "pydantic" },
     { name = "rich" },
 ]
 
 [package.optional-dependencies]
+agno = [
+    { name = "agno" },
+]
 harbor = [
     { name = "harbor" },
 ]
+http = [
+    { name = "httpx" },
+]
 
 [package.dev-dependencies]
+agno = [
+    { name = "simulhausen", extra = ["agno", "http"] },
+]
 dev = [
     { name = "prek" },
     { name = "pytest" },
@@ -2412,14 +2421,16 @@ just = [
 
 [package.metadata]
 requires-dist = [
-    { name = "agno", specifier = ">=3.0,<4" },
+    { name = "agno", marker = "extra == 'agno'", specifier = ">=3.0,<4" },
     { name = "harbor", marker = "extra == 'harbor'", specifier = ">=0.24,<0.25" },
+    { name = "httpx", marker = "extra == 'http'", specifier = ">=0.27,<1" },
     { name = "pydantic", specifier = ">=2.10" },
     { name = "rich", specifier = ">=13" },
 ]
-provides-extras = ["harbor"]
+provides-extras = ["agno", "http", "harbor"]
 
 [package.metadata.requires-dev]
+agno = [{ name = "simulhausen", extras = ["agno", "http"] }]
 dev = [
     { name = "prek", specifier = ">=0.5.5" },
     { name = "pytest", specifier = ">=9.1.1" },

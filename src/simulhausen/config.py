@@ -5,13 +5,9 @@ secrets or credentials, and that must not happen while pytest merely collects
 tests. Set the model from a session fixture with :func:`configure`.
 """
 
-from __future__ import annotations
-
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from agno.models.base import Model
+from simulhausen.providers import Model
 
 __all__ = ["SimulationConfig", "configure", "get_config"]
 
@@ -27,7 +23,7 @@ def check_cache_key(value: str) -> str:
 class SimulationConfig:
     """Defaults shared by every scenario in the process."""
 
-    # Model behind the user simulator and the judge (any agno Model).
+    # ModelProvider or an Agno model with the optional agno extra.
     model: Model | None = None
     # Optional parser model for the helper agents' output_schema.
     #
@@ -79,7 +75,8 @@ def configure(
 ) -> None:
     """Set simulation defaults; call once, e.g. from a session-scoped fixture.
 
-    Only the arguments you pass change; the rest keep their current values.
+    Set ``model`` and the optional ``parser_model`` to two ModelProviders or
+    two Agno models. Only the arguments you pass change.
     """
     if model is not None:
         _config.model = model
@@ -120,12 +117,12 @@ def resolve_parser_model(explicit: Model | None = None) -> Model | None:
     Unlike :func:`require_model` this never raises: a simulation still works
     without a parser model, only with a higher risk of off-schema replies.
     """
-    return explicit or _config.parser_model
+    return explicit if explicit is not None else _config.parser_model
 
 
 def require_model(explicit: Model | None = None) -> Model:
     """Model for the helper agents: explicit argument first, then the global default."""
-    model = explicit or _config.model
+    model = explicit if explicit is not None else _config.model
     if model is None:
         raise RuntimeError(
             "no simulation model configured: call simulhausen.configure(model=...) "

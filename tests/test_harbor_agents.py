@@ -245,7 +245,8 @@ async def test_setup_installs_with_existing_uv(make_agent: MakeAgent, environmen
         PIPEFAIL + "mkdir -p /logs/agent/setup && { "
         "env UV_TOOL_DIR=/opt/simulhausen/tools UV_TOOL_BIN_DIR=/usr/local/bin "
         "UV_PYTHON_INSTALL_DIR=/opt/simulhausen/python uv tool install --python '>=3.12' "
-        f"simulhausen=={simulhausen.__version__} --with openai && /usr/local/bin/simulhausen --version"
+        f"simulhausen=={simulhausen.__version__} --with openai --with 'agno>=3.0,<4' && "
+        "/usr/local/bin/simulhausen --version"
         "; } 2>&1 | tee /logs/agent/setup/simulhausen-install.log"
     )
     assert environment.commands[4:] == ["simulhausen --version"]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -11,10 +12,9 @@ from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, overload
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
-if TYPE_CHECKING:
-    from agno.models.message import MessageReferences
-    from agno.models.response import ToolExecution
+from simulhausen.evidence import MessageReferences, ToolExecution
 
+if TYPE_CHECKING:
     from simulhausen.trajectory import ArgsMatch, ExpectedCall, TrajectoryMatch, TrajectoryMode
     from simulhausen.world import AttemptWorld
 
@@ -171,14 +171,22 @@ class Usage:
         )
 
 
+def _tools(items: Sequence[object]) -> list[ToolExecution]:
+    return [ToolExecution.model_validate(item) for item in items]
+
+
+def _references(items: Sequence[object]) -> list[MessageReferences]:
+    return [MessageReferences.model_validate(item) for item in items]
+
+
 @dataclass
 class AgentTurn:
     """What the agent under test produced in one turn: text, tool calls, references, usage.
 
     ``tools`` back assertions such as ``state.has_tool_call(...)``. ``references``
-    (the RAG hits from ``RunOutput.references``) are passed on to the judge so it
-    grades the reply against the same material the agent saw. ``usage`` is what
-    the turn cost in tokens and model requests. ``agno_adapter`` fills all four.
+    are passed on to the judge so it grades the reply against the same material
+    the agent saw. ``usage`` is what the turn cost in tokens and model requests.
+    Native tool executions and references are converted to portable records.
     """
 
     content: str
@@ -187,6 +195,12 @@ class AgentTurn:
     usage: Usage | None = None
     # A turn can narrow or extend the adapter's default based on what came back.
     capabilities: AdapterCapabilities | None = None
+
+    def __post_init__(self) -> None:
+        if self.tools is not None:
+            self.tools = _tools(self.tools)
+        if self.references is not None:
+            self.references = _references(self.references)
 
 
 # An adapter may return plain text or text with tools and references.
@@ -218,9 +232,8 @@ class AgentInput:
 class AgentAdapter(ABC):
     """Bridge between the runner and the agent under test.
 
-    ``agno_adapter`` covers agno Agent, Team and Workflow targets and
-    ``function_adapter`` covers a plain function; subclass this only for
-    custom calling logic or a non-agno runtime. Keep one conversation per
+    Use a framework adapter or ``function_adapter`` for a plain function.
+    Subclass this for custom calling logic. Keep one conversation per
     ``input.thread_id`` so the whole scenario runs in a single session.
     """
 
@@ -274,7 +287,7 @@ class ToolCall:
 
     name: str
     input: dict[str, Any] | None = None
-    output: str | None = None
+    output: JsonValue = None
     turn: int | None = None
     execution: ToolExecution | None = None
     status: ToolCallStatus = "success"
@@ -356,7 +369,7 @@ class ToolCalls(Sequence[ToolCall]):
         return [call.input for call in self._calls]
 
     @property
-    def outputs(self) -> list[str | None]:
+    def outputs(self) -> list[JsonValue]:
         """The result of every call, in order."""
         return [call.output for call in self._calls]
 
@@ -397,6 +410,10 @@ class ScenarioState:
 
     target_calls: list[TargetCallTiming] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        self.tool_executions = _tools(self.tool_executions)
+        self.references = _references(self.references)
+
     @classmethod
     def from_report(
         cls, scenario: Mapping[str, Any], judge_call: int | Mapping[str, Any] | None = None
@@ -412,9 +429,6 @@ class ScenarioState:
         dialogue and no evidence, since a report without evidence keeps only
         tool names.
         """
-        from agno.models.message import MessageReferences
-        from agno.models.response import ToolExecution
-
         messages: list[Message] = [
             {"role": "assistant" if m["role"] == "assistant" else "user", "content": str(m["content"])}
             for m in scenario.get("messages") or []
@@ -431,8 +445,8 @@ class ScenarioState:
             name=str(scenario.get("name") or ""),
             description=str(scenario.get("description") or ""),
             messages=messages,
-            references=[MessageReferences.model_validate(r) for r in call.get("references") or []],
-            tool_executions=[ToolExecution.from_dict(t) for t in call.get("tool_executions") or []],
+            references=call.get("references") or [],
+            tool_executions=call.get("tool_executions") or [],
             current_turn=sum(1 for m in messages if m["role"] == "assistant"),
         )
 
@@ -447,24 +461,24 @@ class ScenarioState:
     def add_agent_message(
         self,
         content: str,
-        tools: list[ToolExecution] | None = None,
-        references: list[MessageReferences] | None = None,
+        tools: Sequence[object] | None = None,
+        references: Sequence[object] | None = None,
         usage: Usage | None = None,
         *,
         capabilities: AdapterCapabilities | None = None,
     ) -> None:
+        executions = _tools(tools or [])
+        retrieved = _references(references or [])
         self.add_message("assistant", content)
         if usage is not None:
             self.usage = usage if self.usage is None else self.usage + usage
         index = len(self.messages) - 1
         if capabilities is not None:
             self._tool_visibility[index] = capabilities
-        for item in [*(tools or []), *(references or [])]:
+        for item in [*executions, *retrieved]:
             self._origins[id(item)] = index
-        if tools:
-            self.tool_executions.extend(tools)
-        if references:
-            self.references.extend(references)
+        self.tool_executions.extend(executions)
+        self.references.extend(retrieved)
 
     def rollback_messages_to(self, index: int) -> list[Message]:
         """Remove every message from ``index`` on and return the removed ones.
@@ -546,7 +560,8 @@ class ScenarioState:
 
     def has_complete_tool_visibility(self, *, requests: bool, injected: Collection[int] = ()) -> bool:
         """Whether every target reply in this prefix carries complete tool evidence."""
-        if self._opaque_tool_activity:
+        # An unidentified request could be the very tool being checked.
+        if self._opaque_tool_activity or any(not tool.tool_name for tool in self.tool_executions):
             return False
         for index, message in enumerate(self.messages):
             if message["role"] != "assistant" or index in injected:
@@ -560,8 +575,7 @@ class ScenarioState:
         """Whether ``tool_name`` ran cleanly at least once.
 
         A call that was requested but rejected, errored or paused proves
-        nothing about the agent's behaviour. Same semantics as
-        ``agno.scorer.ToolCallScorer`` since agno 2.8.
+        nothing about the agent's behaviour.
         """
         return any(tool.tool_name == tool_name and _is_clean(tool) for tool in self.tool_executions)
 
@@ -679,7 +693,10 @@ class ScenarioState:
                 block += f"\nParticipant: {participant}"
             if tool.tool_args:
                 block += f"\nArguments: {tool.tool_args}"
-            result = (tool.result or "").strip()
+            result = tool.result
+            if result is not None and not isinstance(result, str):
+                result = json.dumps(result, ensure_ascii=False)
+            result = (result or "").strip()
             if result:
                 block += f"\nResult:\n{result[:max_result_chars]}"
             blocks.append(block)
@@ -732,7 +749,7 @@ class CriterionVerdict(BaseModel):
 
 
 class JudgeScore(BaseModel):
-    """Normalised numeric grade from ``agno.scorer.JudgeScorer``."""
+    """Normalised numeric grade for the whole dialogue."""
 
     value: float = Field(ge=0.0, le=1.0, description="Grade normalised from the 1-10 scale to 0-1")
     raw_score: int = Field(ge=1, le=10, description="The judge's raw 1-10 grade")
@@ -761,6 +778,10 @@ class JudgeCall:
     # Wall-clock seconds of the call (a cache hit takes next to none).
     time: float = 0.0
 
+    def __post_init__(self) -> None:
+        self.tool_executions = _tools(self.tool_executions)
+        self.references = _references(self.references)
+
     def to_dict(self) -> dict[str, Any]:
         """Plain JSON-ready data: the shape ``--sim-report-evidence`` writes."""
         return {
@@ -776,9 +797,6 @@ class JudgeCall:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> JudgeCall:
-        from agno.models.message import MessageReferences
-        from agno.models.response import ToolExecution
-
         context = data.get("additional_context")
         return cls(
             criteria=[str(c) for c in data.get("criteria") or []],
@@ -786,8 +804,8 @@ class JudgeCall:
             summary=str(data.get("summary") or ""),
             additional_context=str(context) if context is not None else None,
             messages_count=int(data.get("messages_count") or 0),
-            references=[MessageReferences.model_validate(r) for r in data.get("references") or []],
-            tool_executions=[ToolExecution.from_dict(t) for t in data.get("tool_executions") or []],
+            references=data.get("references") or [],
+            tool_executions=data.get("tool_executions") or [],
             time=float(data.get("time") or 0.0),
         )
 

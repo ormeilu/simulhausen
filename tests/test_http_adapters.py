@@ -453,7 +453,7 @@ def test_a_fresh_client_per_call_works_across_event_loops(mocker: MockerFixture)
         clients.append(real_client(**kwargs))
         return clients[-1]
 
-    mocker.patch("simulhausen.http_adapters.httpx.AsyncClient", side_effect=recording_client)
+    mocker.patch("httpx.AsyncClient", side_effect=recording_client)
     adapter = sim.openai_chat_adapter(f"{BASE}/v1", model="m", transport=httpx.MockTransport(handler))
 
     first = asyncio.run(adapter.call(_input("hi")))
@@ -786,6 +786,21 @@ async def test_agentos_stream_member_tool_errors_are_kept_but_not_clean() -> Non
 
     assert _tool_names(turn) == ["lookup_order"]
     assert not _state(turn).has_tool_call("lookup_order")
+
+
+async def test_malformed_tool_metadata_is_a_private_harness_failure() -> None:
+    server = Server(
+        httpx.Response(
+            200, json={"content": "ok", "tools": [{"tool_name": "lookup", "metrics": "private@example.test"}]}
+        )
+    )
+    trials = await sim.run_trials(
+        "tools", "Check tools", [_agentos(server, stream=False)], [sim.user("Hi"), sim.agent()], trials=1
+    )
+    [attempt] = trials.results
+    assert attempt.status == sim.ScenarioStatus.WARN
+    assert isinstance(trials.errors[0], sim.SimulationBackendError)
+    assert "private@example.test" not in str(attempt.failure_reason)
 
 
 async def test_agentos_json_agent_run() -> None:

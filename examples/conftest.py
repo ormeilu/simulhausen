@@ -16,7 +16,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture(scope="session", autouse=True)
-def configure_simulations() -> None:
+def configure_simulations(request: pytest.FixtureRequest) -> None:
+    if not os.environ.get("OPENAI_API_KEY") or not any(isinstance(i, pytest.Function) for i in request.session.items):
+        return
     # Imported here so collecting the examples never needs the openai package.
     from agno.models.openai import OpenAIChat
 

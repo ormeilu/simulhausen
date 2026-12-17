@@ -90,7 +90,7 @@ def test_downloaded_pytest_exports_and_regrade(
         trajectory = json.loads((folder / "trajectory.json").read_text())
         tool = trajectory["steps"][1]["tool_calls"][0]
         observation = trajectory["steps"][1]["observation"]["results"][0]
-        assert tool["arguments"] == observation["content"] == transcript["snapshots"][0]["value"]
+        assert tool["arguments"] == json.loads(observation["content"]) == transcript["snapshots"][0]["value"]
         call_id = tool["tool_call_id"]
         assert call_id == observation["source_call_id"] == transcript["agent_turns"][0]["tools"][0]["tool_call_id"]
         assert call_id.startswith("filtered-call-")
@@ -242,8 +242,8 @@ def test_filtered_exports_reject_old_outputs(project: pytest.Pytester, relative:
 
 
 PYTHON_CASE = """
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
+from simulhausen.evidence import MessageReferences
+from simulhausen.evidence import ToolExecution
 
 import simulhausen as sim
 

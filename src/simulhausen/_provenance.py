@@ -12,6 +12,7 @@ from simulhausen.config import get_config
 from simulhausen.harbor.errors import ConfigError
 from simulhausen.harbor.judge import needs_judge
 from simulhausen.harbor.models import model_string
+from simulhausen.http_models import helper_endpoint
 
 if TYPE_CHECKING:
     from simulhausen.harbor.judge import Judgement
@@ -26,7 +27,10 @@ def _fingerprint(value: object) -> str:
 
 def _model(role: HelperRole, configured: str | None) -> str | None:
     try:
-        return model_string(role, None, configured)
+        model = model_string(role, None, configured)
+        # Compare the endpoint as well as the model name. Never include API keys in the fingerprint.
+        endpoint = helper_endpoint(model)
+        return _fingerprint((model, endpoint)) if endpoint else model
     except ConfigError:
         return None
 

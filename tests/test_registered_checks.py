@@ -4,9 +4,9 @@ import json
 from typing import TYPE_CHECKING
 
 import pytest
-from agno.models.response import ToolExecution
 from pydantic import ValidationError
 
+from simulhausen.evidence import ToolExecution
 from simulhausen.harbor.export import ExportOptions, export_tasks
 from simulhausen.harbor.judge import judge_transcript
 from simulhausen.harbor.registered_checks import provider_for

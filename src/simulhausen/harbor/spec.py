@@ -427,7 +427,7 @@ class ScenarioSpec(_Data):
     The fields map onto :func:`simulhausen.run`, :class:`~simulhausen.UserSimulatorAgent`
     (``persona``, ``simulator_prompt``) and :class:`~simulhausen.JudgeAgent` (``criteria``,
     ``score_threshold``, ``additional_context``). ``target`` is the agent under test (see
-    :func:`simulhausen.harbor.build_target`), and the two model fields are agno model
+    :func:`simulhausen.harbor.build_target`), and the two model fields are helper model
     strings such as ``"openai:gpt-4.1-mini"``.
     """
 

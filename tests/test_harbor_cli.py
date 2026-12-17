@@ -486,7 +486,7 @@ def test_export(scenario_file: Path, tmp_path: Path, capsys: pytest.CaptureFixtu
 
     assert code == EXIT_OK
     dockerfile = (out / "refund" / "environment" / "Dockerfile").read_text()
-    assert dockerfile.split("--no-cache ")[1].startswith(f"simulhausen=={__version__} openai\n")
+    assert dockerfile.split("--no-cache ")[1].startswith(f"simulhausen=={__version__} openai 'agno>=3.0,<4'\n")
     assert '"OPENAI_API_KEY" = "${OPENAI_API_KEY}"' not in (out / "refund" / "task.toml").read_text()
     assert 'OPENAI_API_KEY = "${OPENAI_API_KEY}"' in (out / "refund" / "task.toml").read_text()
     printed = capsys.readouterr().out

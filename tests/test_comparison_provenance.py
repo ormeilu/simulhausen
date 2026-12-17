@@ -10,6 +10,21 @@ from simulhausen.harbor.transcript import ScenarioRef, Transcript, WorldSnapshot
 from simulhausen.types import ScenarioResult
 
 
+@pytest.mark.parametrize(("backend", "vendor"), [("http-openai", "OPENAI"), ("http-anthropic", "ANTHROPIC")])
+def test_provider_endpoint_changes_comparison_but_credentials_do_not(
+    monkeypatch: pytest.MonkeyPatch, backend: str, vendor: str
+) -> None:
+    spec = ScenarioSpec(name="Refund", description="Test", criteria=["Check"])
+    monkeypatch.setenv("SIMULHAUSEN_MODEL", f"{backend}:local")
+    monkeypatch.setenv(f"{vendor}_BASE_URL", "https://test.invalid/a")
+    before = declaration_provenance(spec)
+    monkeypatch.setenv(f"{vendor}_API_KEY", "rotated")
+    assert declaration_provenance(spec) == before
+    monkeypatch.setenv(f"{vendor}_BASE_URL", "https://test.invalid/b")
+    after = declaration_provenance(spec)
+    assert {key for key, value in before.items() if after[key] != value} == {"scenario", "judge"}
+
+
 def test_effective_judge_model_and_rubric_get_independent_fingerprints(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = ScenarioSpec(
         name="Refund", description="Check the refund", criteria=["Ask for the order"], judge_model="openai:original"

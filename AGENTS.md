@@ -1,7 +1,8 @@
 # simulhausen
 
-Local simulation testing for agno agents: an LLM user simulator talks to the agent under test, an LLM judge
-grades the dialogue per criterion. API modelled on LangWatch Scenario; user-facing docs live in `README.md`.
+Framework-independent simulation testing for AI agents. Test Python functions, framework adapters or HTTP
+targets with scripted steps, deterministic checks and optional model providers. See `README.md` and
+`docs/model-providers.md` for the public contracts.
 
 ## Working here
 
@@ -19,12 +20,13 @@ grades the dialogue per criterion. API modelled on LangWatch Scenario; user-faci
   protocol values, machine-readable reports and identifiers verbatim. See [localization](docs/development/localization.md).
 - Python 3.12 is the floor and ty targets it, so 3.13+ stdlib APIs fail the gate. PEP 695 generics and `type`
   aliases are fine.
-- Runtime deps stay at agno, pydantic and rich. LangWatch, litellm and OpenTelemetry stay out: being local-only
-  is the point of the package.
+- The base runtime depends only on Pydantic and Rich. Keep framework imports lazy and vendor-specific models
+  inside their optional integrations. Use portable evidence records across adapters, reports and replay.
+  Verify changes on the built wheel without Agno, HTTPX or the development dependency groups.
 
 ## Tests
 
-- Tests never call a model. Fake the helper agents by subclassing `UserSimulatorAgent` / `JudgeAgent`, or
+- Tests never call a live model. Pass a scripted `ModelProvider`, subclass `UserSimulatorAgent` / `JudgeAgent`, or
   monkeypatch `simulhausen.agents.Agent` with a stub whose `arun` returns `SimpleNamespace(content=...)`.
 - `simulhausen.collector` and the `configure()` dataclass are process globals; the autouse fixture in
   `tests/conftest.py` resets both around each test. Its autouse `cache_dir` fixture points the response cache at a

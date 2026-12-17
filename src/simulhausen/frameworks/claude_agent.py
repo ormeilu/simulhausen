@@ -26,7 +26,7 @@ from simulhausen.types import AgentAdapter, AgentInput, AgentTurn, Usage
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from agno.models.response import ToolExecution
+    from simulhausen.evidence import ToolExecution
 
 __all__ = ["claude_agent_adapter"]
 

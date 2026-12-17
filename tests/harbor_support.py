@@ -8,9 +8,6 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
-
 import simulhausen as sim
 from simulhausen import (
     AgentInput,
@@ -24,6 +21,7 @@ from simulhausen import (
     UserSimulatorAgent,
     UserTurn,
 )
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.harbor import export as export_module
 
 if TYPE_CHECKING:

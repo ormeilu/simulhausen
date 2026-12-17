@@ -5,12 +5,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agno.models.response import ToolExecution
 from harbor_support import TARGET
 from pydantic import JsonValue, ValidationError
 
 import simulhausen as sim
 from simulhausen.cli import main
+from simulhausen.evidence import ToolExecution
 from simulhausen.harbor.judge import judge_transcript
 from simulhausen.harbor.play import _dialogue, play, play_and_judge
 from simulhausen.harbor.spec import ScenarioSpec, load_scenarios

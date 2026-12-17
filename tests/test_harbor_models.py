@@ -53,7 +53,7 @@ def test_build_model_reports_a_missing_sdk(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_build_model_reports_a_bad_model_string() -> None:
-    with pytest.raises(ConfigError, match="the simulator model 'gpt-4' is not a usable agno model string"):
+    with pytest.raises(ConfigError, match="the simulator model 'gpt-4' is not a usable model string"):
         build_model("simulator", "gpt-4")
     with pytest.raises(ConfigError, match="not supported"):
         build_model("simulator", "carrier-pigeon:coo")

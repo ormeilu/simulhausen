@@ -4,10 +4,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 
 from simulhausen import ScenarioState
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.harbor.transcript import (
     ATIF_VERSION,
     Checkpoint,
@@ -216,7 +215,7 @@ def test_inconsistent_indices_and_tool_records_are_rejected(tmp_path: Path) -> N
         read_transcript(_write(tmp_path / "a.json", wrong_index))
     with pytest.raises(TranscriptError, match="message_count 9 is past the dialogue"):
         read_transcript(_write(tmp_path / "b.json", past_end))
-    with pytest.raises(TranscriptError, match="agent message 1 has a tool or reference record agno cannot read"):
+    with pytest.raises(TranscriptError, match="agent message 1 has a tool or reference record Simulhausen cannot read"):
         read_transcript(_write(tmp_path / "c.json", bad_tool))
     for name, payload in [("d", injected_user), ("e", injected_past_end)]:
         with pytest.raises(TranscriptError, match=r"injected: message \d is not an agent message"):
@@ -244,6 +243,15 @@ def test_fields_a_writer_left_out_get_their_defaults(tmp_path: Path) -> None:
 
 
 # -- trajectory ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [False, 0, {"id": 7}, [1, 2]])
+def test_trajectory_encodes_structured_results_only_for_atif(value: Any) -> None:
+    transcript = _transcript()
+    transcript.agent_turns[0].tools[0]["result"] = value
+    document = trajectory(transcript)
+    assert json.loads(document["steps"][1]["observation"]["results"][0]["content"]) == value
+    assert transcript.agent_turns[0].tools[0]["result"] == value
 
 
 def test_trajectory_maps_messages_to_user_and_agent_steps() -> None:

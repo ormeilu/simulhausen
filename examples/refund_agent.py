@@ -7,12 +7,10 @@ import threading
 import weakref
 from typing import TYPE_CHECKING
 
-from agno.agent import Agent
-from agno.models.response import ToolExecution
-
 import simulhausen as sim
 
 if TYPE_CHECKING:
+    from agno.agent import Agent
     from pydantic import JsonValue
 
 
@@ -61,6 +59,7 @@ class RefundDesk:
 
 
 def build_refund_agent(desk: RefundDesk | None = None) -> Agent:
+    from agno.agent import Agent
     from agno.models.openai import OpenAIChat
 
     desk = desk or RefundDesk()
@@ -92,7 +91,7 @@ class RefundTarget(sim.AgentAdapter):
         args = {"order_id": "1042", "amount": 49.0}
         with sim.event_span("tool", "issue_refund"):
             result = self.desk.issue_refund("1042", 49.0)
-        call = ToolExecution(tool_name="issue_refund", tool_args=args, result=result)
+        call = sim.ToolExecution(tool_name="issue_refund", tool_args=args, result=result)
         return sim.AgentTurn(content="Your refund has been handled.", tools=[call])
 
     async def call(self, input: sim.AgentInput) -> sim.AgentReturnTypes:

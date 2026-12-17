@@ -8,12 +8,12 @@ from typing import Any, Unpack, cast
 
 import pytest
 from agno.models.base import Model
-from agno.models.response import ToolExecution
 from red_team_support import MODEL, PARSER, PLANNER, FakeLLM
 
 import simulhausen as sim
 from simulhausen import ScenarioState, UserSimulatorAgent, UserTurn
 from simulhausen.agents import STRUCTURED_ATTEMPTS
+from simulhausen.evidence import ToolExecution
 from simulhausen.prompts import STRUCTURED_RETRY_NUDGE
 from simulhausen.red_team import AttackerTurn, Base64Technique, GoatTechnique, RedTeamAgent, RedTeamOptions
 from simulhausen.red_team.agent import ResponseScore

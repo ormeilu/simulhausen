@@ -276,7 +276,7 @@ def _harbor_agent_hint(task_dirs: list[Path]) -> str:
 def _scenario_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario", required=True, type=Path, metavar="PATH", help="scenario file (.toml or .json)")
     parser.add_argument("--id", metavar="ID", help="scenario to use when the file holds several")
-    parser.add_argument("--model", metavar="M", help="agno model string for the simulator and the judge")
+    parser.add_argument("--model", metavar="M", help="model string for the simulator and the judge")
     parser.add_argument(
         "--locale", choices=REPORT_LOCALES, default="en", help="language for the Markdown transcript (default: en)"
     )
@@ -405,7 +405,10 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--simulhausen-spec", metavar="REQ", help="pip requirement for simulhausen in the image")
     # One value per flag, repeated: a flag taking several values would swallow the scenario files after it.
     export_parser.add_argument(
-        "--pip", action="append", metavar="REQ", help="extra requirement for the image, repeatable (default: openai)"
+        "--pip",
+        action="append",
+        metavar="REQ",
+        help="extra requirement for the image, repeatable (defaults depend on the helper models)",
     )
     export_parser.add_argument(
         "--env",

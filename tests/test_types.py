@@ -1,12 +1,11 @@
 from typing import Any, cast
 
 import pytest
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 from pydantic import ValidationError
 
 import simulhausen as sim
 from simulhausen import AgentAdapter, AgentInput, CriterionVerdict, JudgeScore, ScenarioResult, ScenarioState
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.types import ScenarioStatus
 
 PAUSE_FLAGS = ["requires_confirmation", "requires_user_input", "external_execution_required"]

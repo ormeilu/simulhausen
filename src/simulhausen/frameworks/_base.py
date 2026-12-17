@@ -15,8 +15,7 @@ import inspect
 import json
 from typing import TYPE_CHECKING, Any, Literal
 
-from agno.models.response import ToolExecution
-
+from simulhausen.evidence import ToolExecution
 from simulhausen.http_adapters import _blocks_text, _render_transcript, _to_text, _tool_args
 from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentInput, Message, Usage
 
@@ -111,7 +110,7 @@ def tool_execution(
     executed: bool = True,
     call_id: Any = None,
 ) -> ToolExecution:
-    """One tool call of the agent under test in agno's ``ToolExecution`` shape.
+    """One tool call of the agent under test as portable execution evidence.
 
     ``args`` may be a dict or a JSON string. ``error=True`` marks a call that
     raised or was rejected. ``executed=False`` marks a call the model asked

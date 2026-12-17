@@ -11,8 +11,6 @@ from typing import Any, cast
 
 import pytest
 from agno.models.base import Model
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 
 import simulhausen as sim
 from simulhausen import (
@@ -32,6 +30,7 @@ from simulhausen import (
     collector,
 )
 from simulhausen._cache import ScenarioContext, current_context
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.exceptions import SimulationStructuredOutputError
 from simulhausen.reporting import to_json
 from simulhausen.script import ScriptStep

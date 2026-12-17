@@ -14,7 +14,7 @@ Set at least one field or section. Both settings take arrays.
 
 | Setting | What the export omits |
 | --- | --- |
-| `omit_fields` | Exact, case-sensitive JSON member names at any depth inside captured application data. This includes snapshots, generated inputs, condition values, target options, tool arguments and results, references and structured event metadata. A field such as `name`, `id` or `status` can be removed from a payload while the corresponding report or event field keeps its protocol meaning. |
+| `omit_fields` | Exact, case-sensitive JSON member names at any depth inside captured application data. This includes snapshots, generated inputs, condition values, target options, tool arguments, results and provider metadata, references and structured event metadata. A field such as `name`, `id` or `status` can be removed from a payload while the corresponding report or event field keeps its protocol meaning. |
 | `dialogue` | Message bodies, including bodies in the trajectory and Markdown. Roles, turns and message order stay visible. |
 | `tool_arguments` | The argument payload of each tool call. Tool names, execution status and allowed results stay visible. |
 | `verdict_reasoning` | Reasoning from scenario outcomes, checks, judge scores and verdicts, including intermediate judge call summaries. Criteria and verdict status stay visible when their text is allowed. |

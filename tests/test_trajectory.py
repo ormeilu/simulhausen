@@ -2,10 +2,10 @@ import re
 from typing import Any
 
 import pytest
-from agno.models.response import ToolExecution
 
 import simulhausen as sim
 from simulhausen import ScenarioState, ToolCall
+from simulhausen.evidence import ToolExecution
 from simulhausen.trajectory import ExpectedCall, match_trajectory
 
 

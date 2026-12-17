@@ -1,17 +1,12 @@
-"""Models of the user simulator and the judge, from agno model strings.
+"""Helper models selected by scenario, environment or CLI.
 
-A Harbor task cannot construct a Python model object, so the scenario file and the
-command line name models as agno model strings, ``"<provider>:<model_id>"`` (for example
-``"openai:gpt-4.1-mini"``), which ``agno.models.utils.get_model`` turns into a model.
+The native providers use HTTP directly. Legacy provider names go through
+the optional Agno backend and its provider SDK.
 
 Precedence, highest first: ``--model``, then ``$SIMULHAUSEN_SIMULATOR_MODEL`` or
 ``$SIMULHAUSEN_JUDGE_MODEL``, then ``$SIMULHAUSEN_MODEL``, then the scenario's
 ``simulator_model`` or ``judge_model``. An empty variable counts as unset: the task files
 ``export`` writes pass these variables through with an empty default.
-
-agno imports a provider's SDK (``openai``, ``anthropic``...) only when the model is
-built, and simulhausen does not depend on any of them. A missing SDK is reported as a
-configuration error naming the package to install in the task image.
 """
 
 from __future__ import annotations
@@ -19,12 +14,10 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Final, Literal
 
-from agno.models.utils import get_model
-
 from simulhausen.harbor.errors import ConfigError
 
 if TYPE_CHECKING:
-    from agno.models.base import Model
+    from simulhausen.providers import Model
 
 __all__ = ["MODEL_ENV", "HelperRole", "build_model", "model_string", "resolve_model"]
 
@@ -49,12 +42,31 @@ def model_string(role: HelperRole, cli_value: str | None, scenario_value: str | 
     variables = " or ".join(f"${name}" for name in MODEL_ENV[role])
     raise ConfigError(
         f"no {role} model: pass --model, set {variables}, or set `{role}_model` in the scenario file "
-        "(an agno model string such as 'openai:gpt-4.1-mini')"
+        "(a model string such as 'http-openai:gpt-4.1-mini')"
     )
 
 
+def get_model(value: str) -> Model | None:
+    """Resolve explicit HTTP backends without changing the meaning of older model IDs."""
+    from simulhausen.http_models import AnthropicModel, OpenAIChatModel
+
+    backend, _, model_id = value.partition(":")
+    if backend == "http-openai":
+        return OpenAIChatModel(model_id)
+    if backend == "http-anthropic":
+        return AnthropicModel(model_id)
+
+    try:
+        from agno.models.utils import get_model as agno_model
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").partition(".")[0] != "agno":
+            raise
+        raise ImportError("install simulhausen[agno] or use http-openai: or http-anthropic:") from exc
+    return agno_model(value)
+
+
 def build_model(role: HelperRole, value: str) -> Model:
-    """Build the agno model ``value`` names, with errors addressed to the scenario author."""
+    """Build the model ``value`` names, with errors addressed to the scenario author."""
     try:
         model = get_model(value)
     except ImportError as exc:
@@ -63,7 +75,7 @@ def build_model(role: HelperRole, value: str) -> Model:
             "to simulhausen, e.g. `simulhausen harbor export --pip <package>` for a task image"
         ) from exc
     except ValueError as exc:
-        raise ConfigError(f"the {role} model {value!r} is not a usable agno model string: {exc}") from exc
+        raise ConfigError(f"the {role} model {value!r} is not a usable model string: {exc}") from exc
     if model is None:  # pragma: no cover - get_model returns None only for None, and value is a str
         raise ConfigError(f"the {role} model {value!r} resolved to nothing")
     return model

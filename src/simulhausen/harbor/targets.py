@@ -111,7 +111,10 @@ def _as_adapter(produced: object, factory: str) -> AgentAdapter:
         return produced
     if _is_runnable(produced):
         # An agno Agent, Team or Workflow (or anything with the same arun).
-        return agno_adapter(produced)  # ty: ignore[invalid-argument-type]
+        try:
+            return agno_adapter(produced)  # ty: ignore[invalid-argument-type]
+        except ImportError as exc:
+            raise ConfigError(str(exc)) from exc
     what = f"the class {produced.__name__}" if isinstance(produced, type) else type(produced).__name__
     raise ConfigError(
         f"target factory {factory!r} returned {what}; it must return an AgentAdapter "
@@ -122,7 +125,7 @@ def _as_adapter(produced: object, factory: str) -> AgentAdapter:
 def _call_factory(factory: Callable[..., object], options: dict[str, Any], label: str) -> object:
     try:
         return factory(**options)
-    except (TypeError, ValueError) as exc:
+    except (ImportError, TypeError, ValueError) as exc:
         # TypeError: an unknown or missing option; ValueError: a factory that checks its options.
         raise ConfigError(f"{label} rejected the options {sorted(options)}: {exc}") from exc
 

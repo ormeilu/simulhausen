@@ -1,7 +1,7 @@
 import pytest
-from agno.models.response import ToolExecution
 
 from simulhausen import AgentInput, AgentTurn, function_adapter
+from simulhausen.evidence import ToolExecution
 from simulhausen.testing import ContractTurn, check_adapter_contract
 
 

@@ -63,7 +63,7 @@ contract framework *args:
     flags=()
     for requirement in "${with[@]}"; do flags+=(--with "$requirement"); done
     # -p no:simulhausen comes from addopts; --no-cov: one adapter is not the package.
-    uv run --no-group harbor "${flags[@]}" pytest "tests/contract/test_{{ framework }}_contract.py" --no-cov -q {{ args }}
+    uv run --isolated --no-group harbor --no-group agno "${flags[@]}" pytest "tests/contract/test_{{ framework }}_contract.py" --no-cov -q {{ args }}
 
 # contract tests of every framework adapter, one overlay after another
 contract-all:

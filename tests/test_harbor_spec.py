@@ -2,9 +2,9 @@ import json
 from pathlib import Path
 
 import pytest
-from agno.models.response import ToolExecution
 
 from simulhausen import AdapterCapabilities, ScenarioState
+from simulhausen.evidence import ToolExecution
 from simulhausen.harbor import ConfigError, ScenarioSpec, load_scenarios
 from simulhausen.harbor.spec import (
     JudgeCheckpointSpec,

@@ -14,7 +14,7 @@ What every adapter does the same way:
   ``contextId``, LangGraph thread). ``history="transcript"``, and the stateless
   Chat Completions protocol, send the whole transcript on every turn instead,
   so a rollback (red-team backtracking) really reaches the agent.
-- Tool calls the server reports become agno ``ToolExecution`` objects, so
+- Tool calls the server reports become ``ToolExecution`` objects, so
   ``state.has_tool_call(...)`` works. A call the server only requested,
   without running it, is marked paused and does not count.
 - Connect errors, timeouts, 5xx, 429 and 408 are retried ``retries`` times
@@ -24,8 +24,7 @@ What every adapter does the same way:
   bad key, a wrong URL or id) and raises at once with the status and the start
   of the body; it is still a harness error, because the agent never answered.
 
-httpx comes with agno (agno requires ``httpx[http2]``), so this module adds no
-dependency and httpx is deliberately not listed in ``[project].dependencies``.
+Install ``simulhausen[http]`` to use these adapters, including AgentOS.
 An ``httpx.AsyncClient`` must not be reused on another event loop
 (pytest-asyncio gives every test its own loop, and a reused client fails with
 "Event loop is closed"), so the adapters open a client per call. An injected
@@ -48,9 +47,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
-import httpx
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 from pydantic import ValidationError
 
 from simulhausen.adapters import (
@@ -60,11 +56,14 @@ from simulhausen.adapters import (
     _looks_like_error_page,
 )
 from simulhausen.events import _span
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.exceptions import SimulationBackendError
 from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentTurn, Usage
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+
+    import httpx
 
     from simulhausen.types import AgentInput, Message
 
@@ -201,7 +200,7 @@ def _tool_args(raw: Any) -> dict[str, Any]:
 
 
 def _references(raw: Any) -> list[MessageReferences]:
-    """RAG references in agno's ``MessageReferences`` shape; malformed entries are skipped."""
+    """RAG references from the server. Malformed entries are skipped."""
     references: list[MessageReferences] = []
     for item in raw if isinstance(raw, list) else []:
         try:
@@ -308,23 +307,6 @@ def _parse_sse(text: str) -> Iterator[_SSEEvent]:
 # -- shared base ----------------------------------------------------------------
 
 
-class _BorrowedTransport(httpx.AsyncBaseTransport):
-    """Delegates to a caller's transport and leaves closing it to the caller.
-
-    The adapter's per-call client closes its transport on exit; a transport
-    passed in must survive that and serve the next call.
-    """
-
-    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
-        self._inner = inner
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return await self._inner.handle_async_request(request)
-
-    async def aclose(self) -> None:
-        return None
-
-
 @dataclass(frozen=True)
 class _HttpOptions:
     """Connection settings every adapter shares, checked once by ``_http_options``."""
@@ -355,6 +337,15 @@ def _http_options(
         raise ValueError(f"timeout must be > 0 seconds, got {timeout!r}")
     if client is not None and transport is not None:
         raise ValueError("pass client or transport, not both: an injected client already has its transport")
+    try:
+        import httpx
+    except ModuleNotFoundError as exc:
+        if exc.name != "httpx":
+            raise
+        raise ImportError("HTTP adapters require httpx. Install it with pip install 'simulhausen[http]'.") from exc
+
+    from simulhausen._http_transport import BorrowedTransport
+
     return _HttpOptions(
         # The caller's headers come last, so they can replace the auth header
         # (an Azure-style "api-key", a custom scheme).
@@ -363,7 +354,7 @@ def _http_options(
         retries=retries,
         retry_delay=retry_delay,
         client=client,
-        transport=_BorrowedTransport(transport) if transport is not None else None,
+        transport=BorrowedTransport(transport) if transport is not None else None,
     )
 
 
@@ -382,6 +373,8 @@ class _HttpAdapter(AgentAdapter):
 
     @asynccontextmanager
     async def _open_client(self) -> AsyncGenerator[httpx.AsyncClient]:
+        import httpx
+
         if self._http.client is not None:
             yield self._http.client
             return
@@ -404,6 +397,8 @@ class _HttpAdapter(AgentAdapter):
         another attempt (an error status inside a 200, a body that is not
         JSON) and ``SimulationBackendError`` for one that is not.
         """
+        import httpx
+
         http = self._http
         attempts = http.retries + 1
         request_headers = {**(headers or {}), **http.headers}
@@ -434,6 +429,8 @@ class _HttpAdapter(AgentAdapter):
                             return parse(response)
                         except _TransientError as exc:
                             reason = str(exc)
+                        except ValidationError:
+                            raise SimulationBackendError("HTTP adapter received invalid evidence") from None
                 logger.warning("backend error (attempt %d/%d): %s", attempt, attempts, reason)
                 if attempt < attempts:
                     await asyncio.sleep(http.retry_delay * attempt if delay is None else delay)

@@ -34,7 +34,6 @@ from collections.abc import Callable, Collection, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Literal, Self, cast, override
 
-from agno.models.response import ToolExecution
 from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.agents.options import InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
@@ -42,7 +41,8 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.trial.result import AgentInfo, ModelInfo
 from pydantic import Field, field_validator, model_validator
 
-from simulhausen.harbor.export import UV_VERSION, default_simulhausen_spec
+from simulhausen.evidence import ToolExecution
+from simulhausen.harbor.export import DEFAULT_PIP, UV_VERSION, default_simulhausen_spec, helper_packages
 from simulhausen.harbor.paths import AGENT_LOGS_SUBDIR, IMAGE_SCENARIO_PATH, TRAJECTORY_FILE, TRANSCRIPT_FILE
 from simulhausen.harbor.targets import _ENV_SUFFIX, FACTORIES, import_object
 from simulhausen.harbor.transcript import TRANSCRIPT_FORMAT, write_json
@@ -122,7 +122,7 @@ class SimulhausenOptions(InstalledAgentOptions):
     simulator_model: str | None = Field(
         default=None,
         description=(
-            'agno model string for the user simulator, e.g. "openai:gpt-4.1-mini". Unset: '
+            'model string for the user simulator, e.g. "openai:gpt-4.1-mini". Unset: '
             "SIMULHAUSEN_SIMULATOR_MODEL, SIMULHAUSEN_MODEL (via --ae), then the scenario's simulator_model."
         ),
     )
@@ -138,7 +138,7 @@ class SimulhausenOptions(InstalledAgentOptions):
         ),
     )
     pip: list[str] = Field(
-        default=["openai"],
+        default=list(DEFAULT_PIP),
         description=(
             "Extra requirements installed next to simulhausen, typically the simulator model's SDK. Only when the "
             "agent installs simulhausen: an image that already has the CLI (an exported one) gets nothing, and an "
@@ -454,7 +454,7 @@ class SimulhausenAgent(BaseInstalledAgent):
                 f" | env UV_INSTALL_DIR={_BIN_DIR} UV_NO_MODIFY_PATH=1 sh"
             )
         tool_install = [uv, "tool", "install", "--python", ">=3.12", self.simulhausen_spec]
-        for requirement in self.simulhausen_options.pip:
+        for requirement in helper_packages(self.simulhausen_options.pip, self.simulhausen_options.simulator_model):
             tool_install += ["--with", requirement]
         steps.append(
             f"env UV_TOOL_DIR={_TOOL_DIR} UV_TOOL_BIN_DIR={_BIN_DIR} UV_PYTHON_INSTALL_DIR={_PYTHON_DIR} "
@@ -726,7 +726,7 @@ def _tool_records(agent_turns: Any) -> list[Mapping[str, Any]]:
 
 
 def _clean_record(record: Mapping[str, Any]) -> bool:
-    """``has_tool_call``'s test on a ``ToolExecution.to_dict()`` record; one agno cannot read counts as failed."""
+    """``has_tool_call``'s test on a ``ToolExecution.to_dict()`` record; unreadable records count as failed."""
     try:
         tool = ToolExecution.from_dict(dict(record))
     except (TypeError, ValueError, KeyError, AttributeError):

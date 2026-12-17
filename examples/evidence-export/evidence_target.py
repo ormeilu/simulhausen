@@ -5,8 +5,6 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from agno.models.response import ToolExecution
-
 import simulhausen as sim
 
 if TYPE_CHECKING:
@@ -30,7 +28,7 @@ def lookup(_: sim.AgentInput) -> sim.AgentTurn:
         return sim.AgentTurn(
             content=f"Serialized evidence: {json.dumps(row, sort_keys=True)}",
             tools=[
-                ToolExecution.from_dict(
+                sim.ToolExecution.from_dict(
                     {"tool_name": "lookup_ledger", "tool_call_id": ACCOUNT, "tool_args": row, "result": row}
                 )
             ],
@@ -45,7 +43,7 @@ class EvidenceTarget(sim.AgentAdapter):
         if self.echo_only:
             return sim.AgentTurn(
                 content=f"Other case echoes {json.dumps(ACCOUNT)} and +7.394210e+05",
-                tools=[ToolExecution(tool_name="lookup_ledger", tool_call_id=ACCOUNT, result="Observed 739421.0")],
+                tools=[sim.ToolExecution(tool_name="lookup_ledger", tool_call_id=ACCOUNT, result="Observed 739421.0")],
             )
         return lookup(input)
 

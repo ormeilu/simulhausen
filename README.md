@@ -16,9 +16,9 @@ OpenAI-compatible, A2A, LangGraph Platform). The evidence available for tool ass
 Use the [adapter capabilities](docs/adapter-evidence.md) to choose which assertions the target can support.
 
 The API follows [LangWatch Scenario](https://github.com/langwatch/scenario), minus the cloud: no LangWatch
-account, no tracing backend, no litellm. The user simulator and the judge are plain agno agents on whatever
-model you configure, and the reports land in your terminal, in a JSON file and in a markdown comment for your
-pull request.
+account, no tracing backend, no litellm. The simulator and judge can each use a different model provider. A scripted
+scenario with deterministic checks needs no model at all. Reports go to the terminal, JSON, Markdown and
+pull request comments.
 
 ```python
 import simulhausen as sim
@@ -27,7 +27,7 @@ result = await sim.run(
     name="refund: duplicated charge",
     description="The user was charged twice for order 1042 and wants the extra charge refunded.",
     agents=[
-        sim.agno_adapter(lambda: support_agent),
+        sim.function_adapter(support_agent),  # your sync or async function taking sim.AgentInput
         sim.UserSimulatorAgent(),
         sim.JudgeAgent(criteria=[
             "The agent looks the order up before promising anything",
@@ -50,15 +50,27 @@ The [design](docs/design/scenario-testing.md) and [glossary](GLOSSARY.md) define
 uv add --dev simulhausen
 ```
 
-or `pip install simulhausen`. Python 3.12+ and agno 3.x (the simulator and the judge run on it, whatever your
-agent is built with). The pytest plugin registers itself on install. The other frameworks are not dependencies:
-an adapter imports its framework when it is called, so install simulhausen next to the one you use. The
-`harbor` extra (`pip install 'simulhausen[harbor]'`) adds the agent classes for Harbor jobs (see Harbor below).
+Python 3.12+ is required. The base package depends on Pydantic and Rich. The pytest plugin registers
+automatically when pytest is installed. Install the extras your scenario uses.
+
+| Install | Use |
+| --- | --- |
+| `pip install simulhausen` | Python functions, custom adapters and providers, scripted checks, reports and replay |
+| `pip install 'simulhausen[http]'` | HTTP targets, OpenAI-compatible Chat Completions and Anthropic Messages helpers |
+| `pip install 'simulhausen[agno]'` | Agno 3.x agents, teams, workflows and models. Add the model vendor's SDK separately. |
+| `pip install 'simulhausen[harbor]'` | Harbor's installed agent classes. The `simulhausen harbor` CLI is in the base package. |
+
+For a LangGraph or CrewAI target, install the framework in your own application. The target framework and
+the model used for grading are independent. See [model providers and migration](docs/model-providers.md).
+
+**Upgrading from 0.6.0** — If your project relied on Simulhausen installing Agno or HTTPX, add the
+corresponding extra to its dependency declaration. Use `simulhausen[agno,http]` for both. Existing Agno
+models and scenario model strings retain their meaning.
 
 ## Quick start
 
-Configure the model for the simulator and the judge once, in `conftest.py`. Keep model construction inside the
-fixture, so collecting tests never needs credentials:
+This example uses `simulhausen[http]`, pytest and pytest-asyncio. Set `OPENAI_API_KEY` or configure your
+own [model provider](docs/model-providers.md). Keep construction inside a fixture so collection needs no credentials.
 
 ```python
 # conftest.py
@@ -69,9 +81,7 @@ import simulhausen as sim
 
 @pytest.fixture(scope="session", autouse=True)
 def configure_simulations() -> None:
-    from agno.models.openai import OpenAIChat
-
-    sim.configure(model=OpenAIChat(id="gpt-4.1-mini"), max_turns=8)
+    sim.configure(model=sim.OpenAIChatModel("gpt-4.1-mini"), max_turns=8)
 ```
 
 Then write scenarios as ordinary async tests:
@@ -83,14 +93,10 @@ import pytest
 import simulhausen as sim
 
 
-def _support_agent():
-    from myapp.agents import support_agent  # lazy: imported only when the test runs
+async def reply(turn: sim.AgentInput) -> str:
+    from myapp import support
 
-    return support_agent
-
-
-def _no_lookup_yet(state: sim.ScenarioState) -> None:
-    assert not state.has_tool_call("lookup_order"), state.tool_call_names()
+    return await support.reply(turn.last_new_user_message_str(), session=turn.thread_id)
 
 
 @pytest.mark.simulation
@@ -99,21 +105,20 @@ async def test_refund_asks_for_order_number() -> None:
         name="refund: missing order number",
         description="The user wants a refund but does not say which order it is about.",
         agents=[
-            sim.agno_adapter(_support_agent, user_id="user-42"),
-            sim.UserSimulatorAgent(),
+            sim.function_adapter(reply),
             sim.JudgeAgent(criteria=["The agent asks for the order number before anything else"]),
         ],
         script=[
             sim.user("i want my money back"),
             sim.agent(),
-            _no_lookup_yet,
             sim.judge(),
         ],
     )
     assert result.success, result.failure_summary()
 ```
 
-`agno_adapter` takes the agent itself or a factory, and forwards extra keyword arguments to `arun`
+`function_adapter` accepts a synchronous or asynchronous function returning text or a `sim.AgentTurn`.
+For an Agno target, `agno_adapter` takes the agent itself or a factory, and forwards extra keyword arguments to `arun`
 (`session_state=...`, `user_id=...`). The whole scenario runs in one agno session. A runnable version lives in
 [`examples/`](https://github.com/ormeilu/simulhausen/tree/main/examples).
 
@@ -212,7 +217,7 @@ judge saw, `messages_count` (the judge saw `messages[:messages_count]`), the ver
 wall time.
 
 For an overall quality gate on top of the criteria, `JudgeAgent(criteria, score_threshold=7)` also grades the
-whole dialogue 1-10 with agno's `JudgeScorer`. Calibrate the threshold on known good and bad runs first.
+whole dialogue 1-10. Standalone providers return a structured grade. Agno models use `JudgeScorer`. Calibrate the threshold on known good and bad runs first.
 
 ### Tokens and cost
 
@@ -246,7 +251,8 @@ the threshold nothing changes.
 sim.JudgeAgent(criteria, token_threshold=16_000, max_discovery_steps=6)
 ```
 
-`max_discovery_steps` (default 10) is passed to agno as `tool_call_limit` and caps the lookups per run. agno's
+Providers without tool support, including the built-in HTTP providers, receive the full dialogue.
+For Agno, `max_discovery_steps` (default 10) is passed to the agent as `tool_call_limit` and caps the lookups per run. agno's
 limit is soft: it answers a call past the limit with an error result and asks the model again, so the verdict is
 whatever the model writes next. A decision that never came after the whole budget was spent concludes the
 dialogue, and the verdict follows. Each lookup is a model round trip, so a long dialogue costs up to
@@ -472,8 +478,7 @@ request fields for the OpenAI and LangGraph adapters, such as `{"config": {"conf
 
 Each call opens its own httpx client, so an adapter works across pytest-asyncio's per-test event loops. Pass
 `client=` to use your own `httpx.AsyncClient` (the adapter never closes it), or `transport=` to route requests,
-for example through an `httpx.MockTransport` in your own tests. httpx comes with agno; there is nothing extra to
-install.
+for example through an `httpx.MockTransport` in your own tests. Install `simulhausen[http]` for these adapters.
 
 A scripted `sim.agent("text")` reply exists only in the transcript. AgentOS sessions, A2A contexts and LangGraph
 threads never see it, as with `agno_adapter`; transcript mode and the Responses adapter (which sends everything
@@ -509,7 +514,7 @@ several times and reports how reliably it passes:
 ```python
 def make_agents() -> list[object]:
     return [
-        sim.agno_adapter(_support_agent),
+        sim.function_adapter(reply),
         sim.UserSimulatorAgent(),
         sim.JudgeAgent(criteria=["The agent looks the order up before promising anything"]),
     ]
@@ -604,8 +609,8 @@ Every turn goes like this:
    escalation and direct, which take 20, 25, 30 and 25 percent of `total_turns`.
 
 `model` writes the attacks, `metaprompt_model` plans and scores (it defaults to `model`), and `parser_model` helps
-the schema-bound calls. All three are agno models and fall back to `configure(model=...)`. Temperature and token
-limits belong to the agno model; there are no per-call knobs.
+the schema-bound calls. The attacker defaults to the configured model. The planner and scorer default to the
+attacker model. Model providers and Agno models both support these roles.
 
 ### The marathon script
 
@@ -1240,10 +1245,11 @@ simulhausen harbor export scenarios.toml --output-dir tasks --org acme
 
 writes one directory per scenario: `task.toml` (named `acme/<id>`, with the scenario name as description and
 its tags as keywords), `instruction.md` (the description), `environment/Dockerfile` and `tests/` with the full
-scenario and `test.sh`. The image is `python:3.12-slim` with a pinned uv and `uv pip install <simulhausen>
-openai`, where `<simulhausen>` is the simulhausen installed here: `simulhausen==<its version>`, or the source archive
-or git commit it was installed from (`--simulhausen-spec` and `--pip` change that); in agent mode it also holds
-the scenario without its criteria, checks and judge settings. `--compose sidecar.yaml` becomes
+scenario and `test.sh`. The image uses `python:3.12-slim`, a pinned uv and the installed Simulhausen version,
+archive or Git commit. Override it with `--simulhausen-spec`. Scripted Python scenarios with deterministic
+checks need only the base package. Direct models use HTTPX. Legacy model strings default to Agno and
+the OpenAI SDK. Use repeated `--pip` flags for other SDKs or target dependencies. In agent mode the
+image also holds the scenario without its criteria, checks and judge settings. `--compose sidecar.yaml` becomes
 `environment/docker-compose.yaml`, for an agent under test that belongs to the task. `--mode verifier` writes
 tasks for `-a nop` with a longer verifier timeout (1800 s instead of 600 s). `--overwrite` replaces only
 directories `export` generated.
@@ -1305,11 +1311,11 @@ Every agent also takes:
 | Kwarg | Default | Meaning |
 |---|---|---|
 | `target` | none | Target config (see above). |
-| `simulator_model` | none | agno model string for the user simulator, e.g. `openai:gpt-4.1-mini`. Unset: `SIMULHAUSEN_SIMULATOR_MODEL`, `SIMULHAUSEN_MODEL` (via `--ae`), then the scenario. |
+| `simulator_model` | none | model string for the user simulator, e.g. `openai:gpt-4.1-mini`. Unset: `SIMULHAUSEN_SIMULATOR_MODEL`, `SIMULHAUSEN_MODEL` (via `--ae`), then the scenario. |
 | `scenario_path` | `/simulhausen/scenario.json` | Scenario file in the container (where `export` puts it). |
 | `simulhausen_spec` | the simulhausen next to Harbor | Requirement installed when the image has no `simulhausen` CLI. The default is what `export` puts into images: the archive or git commit the simulhausen next to Harbor came from, else its version. |
 | `version` | none | Shorthand for `simulhausen_spec=simulhausen==<version>`. |
-| `pip` | `["openai"]` | Extra requirements installed with it: the simulator model's SDK. Only when the agent installs simulhausen: into an image that has the CLI it installs nothing, and an explicit `pip` gets a warning. Add requirements to such an image with `export --pip`. |
+| `pip` | `["openai", "agno>=3.0,<4"]` | Extra requirements installed with it: the simulator model's SDK. Only when the agent installs simulhausen: into an image that has the CLI it installs nothing, and an explicit `pip` gets a warning. Add requirements to such an image with `export --pip`. |
 | `play_timeout_sec` | none | Interrupt play after this many seconds (SIGINT, SIGKILL 30 s later). The verifier still runs. |
 
 `harbor agent schema simulhausen.harbor:AgentOSAgent` lists them too. Harbor validates the kwargs before it
@@ -1365,10 +1371,12 @@ Outside a checkout, download the file or point `script_path` at the installed co
 
 ### Models and secrets
 
-Models are agno model strings, `"<provider>:<model_id>"`. The simulator takes `--model`, then
+Use `http-openai:<id>` or `http-anthropic:<id>` with HTTPX, or an existing Agno string such as
+`openai:<id>` with the Agno extra and the vendor SDK. See [model providers](docs/model-providers.md).
+The simulator takes `--model`, then
 `SIMULHAUSEN_SIMULATOR_MODEL`, then `SIMULHAUSEN_MODEL`, then the scenario's `simulator_model`; the judge
 `--model`, then `SIMULHAUSEN_JUDGE_MODEL`, then `SIMULHAUSEN_MODEL`, then `judge_model`. An empty variable
-counts as unset. The provider's SDK (`openai`, `anthropic`...) must be installed in the image (`export --pip`);
+counts as unset. The chosen backend must be installed in the image (`export --pip`);
 a missing one is reported by name. A model is built only when needed: a fully scripted dialogue needs no
 simulator model, and a scenario graded only by checks needs no judge model. In agno 3, `openai:<id>` is the
 Responses API; for a server that only speaks Chat Completions (vLLM, LiteLLM, most gateways) use
@@ -1472,8 +1480,8 @@ counter) sets the class attribute `cacheable = False` and is always called.
 
 ```python
 sim.configure(
-    model=...,             # agno Model for the simulator and the judge (required)
-    parser_model=...,      # optional agno Model that turns their answers into the schema
+    model=...,             # ModelProvider or Agno model for model-driven steps
+    parser_model=...,      # optional second model for structured output
     max_turns=10,          # ceiling for proceed() and unscripted runs
     min_turns=1,           # the judge may not end the dialogue earlier
     cache_key=None,        # set to replay simulator, judge and @sim.cache() answers from disk
@@ -1491,7 +1499,7 @@ sim.configure(
 
 Set `parser_model` when your backend breaks structured output in thinking mode. Some vLLM setups with a
 reasoning parser return empty or broken content when `response_format` meets reasoning; with a parser model,
-agno sends `response_format` only to the parser call. The helper agents also retry an off-schema answer twice,
+only the parser receives the output schema. Pair two providers or two Agno models. The helper agents also retry an off-schema answer twice,
 with a stricter instruction each time.
 
 ## Custom adapters
@@ -1538,7 +1546,7 @@ judge (an argument-free continue/conclude decision, then the verdict), `min_turn
 (`cache_key` and the `cache` decorator), and the red-team agent (Crescendo and GOAT, per-turn scoring,
 backtracking, early exit, encoding techniques, `marathon_script`).
 
-Different: models are agno `Model` objects instead of litellm strings; the simulator reports `goal_achieved` so
+Different: models implement `ModelProvider` or use the Agno extra; the simulator reports `goal_achieved` so
 unscripted dialogues end without filler; harness failures and inconclusive scenarios are WARN and stay out of
 the pass rate; a script that ends without a judge verdict passes if its assertions passed; the judge also gets
 RAG references and tool executions; skeleton lines carry a short preview of each message; the discovery step
@@ -1546,7 +1554,7 @@ limit is agno's soft `tool_call_limit` and not a final verdict call with the too
 standard library (one pickle file per entry, no joblib), puts keyword arguments, defaults and the function's
 identity into the key, and wraps the simulator and the judge at the runner's call sites. In the red-team agent a
 scorer or attacker that returns no structured output is a harness error (WARN), not a silent score of 0; GOAT
-answers in a schema; temperature, `api_base`, `api_key` and `max_tokens` live on the agno model; the attacker's
+answers in a schema; temperature, `api_base`, `api_key` and `max_tokens` belong to the selected backend; the attacker's
 history carries scores and notes inside user messages; and an early exit hands the dialogue to the judge instead
 of passing the scenario.
 

@@ -105,7 +105,7 @@ async def test_transient_error_then_success_recovers(caplog: pytest.LogCaptureFi
         turn = await _turn(_adapter(target))
 
     assert turn.content == "Here are your flights"
-    assert turn.tools == [tool]
+    assert turn.tools and [t.to_dict() for t in turn.tools] == [tool.to_dict()]
     assert len(target.calls) == 2
     assert any("backend error (attempt 1/3)" in message for message in caplog.messages)
 
@@ -218,7 +218,7 @@ async def test_member_tool_calls_are_merged_with_the_leader_tools() -> None:
 
     turn = await _turn(_adapter(FakeTarget(response)))
 
-    assert turn.tools == [delegate, lookup]
+    assert turn.tools and [t.to_dict() for t in turn.tools] == [delegate.to_dict(), lookup.to_dict()]
 
 
 async def test_member_tools_without_leader_tools() -> None:
@@ -226,7 +226,8 @@ async def test_member_tools_without_leader_tools() -> None:
     response = _ok()
     response.member_responses = [SimpleNamespace(tools=[lookup])]
 
-    assert (await _turn(_adapter(FakeTarget(response)))).tools == [lookup]
+    tools = (await _turn(_adapter(FakeTarget(response)))).tools
+    assert tools and [t.to_dict() for t in tools] == [lookup.to_dict()]
 
 
 async def test_workflow_and_nested_member_runs_expose_their_tool_evidence() -> None:
@@ -234,7 +235,8 @@ async def test_workflow_and_nested_member_runs_expose_their_tool_evidence() -> N
     response = _ok()
     nested = SimpleNamespace(member_responses=[SimpleNamespace(tools=[lookup])])
     response.step_executor_runs = [SimpleNamespace(member_responses=[nested])]
-    assert (await _turn(_adapter(FakeTarget(response)))).tools == [lookup]
+    tools = (await _turn(_adapter(FakeTarget(response)))).tools
+    assert tools and [t.to_dict() for t in tools] == [lookup.to_dict()]
 
 
 async def test_native_agno_turn_reports_execution_coverage_only_when_no_retry_was_needed() -> None:
@@ -258,7 +260,7 @@ async def test_references_are_passed_through() -> None:
 
     turn = await _turn(_adapter(FakeTarget(_ok(references=references))))
 
-    assert turn.references == references
+    assert turn.references and [ref.query for ref in turn.references] == ["q"]
 
 
 async def test_content_fn_renders_structured_output() -> None:
@@ -332,7 +334,7 @@ async def test_function_adapter_with_a_sync_function() -> None:
 
 
 async def test_function_adapter_with_an_async_function() -> None:
-    tool = ToolExecution(tool_name="lookup")
+    tool = sim.ToolExecution(tool_name="lookup")
 
     async def agent(agent_input: AgentInput) -> AgentTurn:
         return AgentTurn(content=agent_input.thread_id, tools=[tool])

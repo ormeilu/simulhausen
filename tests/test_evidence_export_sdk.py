@@ -2,9 +2,9 @@ import json
 from pathlib import Path
 
 import pytest
-from agno.models.response import ToolExecution
 
 from simulhausen import CriterionVerdict, EvidenceExportPolicy, JudgeCall, ScenarioResult
+from simulhausen.evidence import ToolExecution
 from simulhausen.harbor.evidence_export import export_attempt
 from simulhausen.harbor.play import play_and_judge
 from simulhausen.harbor.spec import load_scenarios
@@ -39,6 +39,53 @@ async def test_sdk_bundles_filter_the_supplied_attempt_without_mutating_it(
     with pytest.raises(FileExistsError):
         export_attempt(out, judgement, policy=policy)
     assert (out / "transcript.json").read_text() == transcript
+
+
+@pytest.mark.parametrize("field", ["trace", "metrics", "user_input_schema"])
+def test_exports_filter_tool_metadata_before_matching_echoes(field: str) -> None:
+    secret = "private@example.test"
+    payload = {"email": secret, "public": "visible"}
+    data = [payload] if field == "user_input_schema" else payload
+    tool = {"tool_name": "lookup", field: data, "tool_args": {"arg": "hidden-argument"}}
+    policy = EvidenceExportPolicy(omit_fields=("email",), omit_sections=("tool_arguments",))
+    record = ScenarioRecord(
+        test_id="case",
+        result=ScenarioResult(
+            name="case",
+            description="",
+            success=True,
+            messages=[{"role": "assistant", "content": secret}],
+            judge_calls=[JudgeCall.from_dict({"criteria": ["check"], "tool_executions": [tool]})],
+        ),
+    )
+    encoded = to_json([record], evidence=True, export_policy=policy)
+    assert secret not in encoded and "hidden-argument" not in encoded
+    assert "visible" in encoded and "lookup" in encoded
+    assert secret not in to_json([record], export_policy=policy)
+    assert secret not in to_markdown([record], export_policy=policy)
+    redactor = policy._redactor()
+    transcript = {"agent_turns": [{"tools": [tool]}], "echo": secret}
+    redactor.observe(transcript)
+    assert secret not in json.dumps(redactor.project(transcript))
+
+
+@pytest.mark.parametrize("key", ["tool_args", "arguments"])
+def test_hidden_argument_echoes_in_filtered_dialogue(key: str) -> None:
+    secret = "private@example.test"
+    tool = {"tool_name": "lookup", key: {"customer": secret}}
+    record = ScenarioRecord(
+        test_id="case",
+        result=ScenarioResult(
+            name="case",
+            description="",
+            success=True,
+            messages=[{"role": "assistant", "content": secret}],
+            judge_calls=[JudgeCall.from_dict({"criteria": ["check"], "tool_executions": [tool]})],
+        ),
+    )
+    policy = EvidenceExportPolicy(omit_sections=("tool_arguments",))
+    assert secret not in to_json([record], evidence=True, export_policy=policy)
+    assert secret not in to_markdown([record], export_policy=policy)
 
 
 def test_sdk_reports_use_structured_data_in_the_supplied_records() -> None:

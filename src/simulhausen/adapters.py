@@ -14,9 +14,6 @@ import logging
 import uuid
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
-from agno.models.message import Message as AgnoMessage
-from agno.run.agent import RunOutput
-
 from simulhausen.exceptions import SimulationBackendError
 from simulhausen.types import AdapterCapabilities, AgentAdapter, AgentInput, AgentReturnTypes, AgentTurn, Usage
 
@@ -129,6 +126,16 @@ class _AgnoAdapter(AgentAdapter):
         retry_delay: float,
         history: AgnoHistory,
     ) -> None:
+        try:
+            from agno.models.message import Message
+            from agno.run.agent import RunOutput
+        except ModuleNotFoundError as exc:
+            if (exc.name or "").partition(".")[0] != "agno":
+                raise
+            raise ImportError("agno_adapter requires Agno. Install it with pip install 'simulhausen[agno]'.") from exc
+
+        self._message_type = Message
+        self._run_output_type = RunOutput
         self._history = history
         self._target = target
         self._resolved: _Runnable | None = None
@@ -147,9 +154,8 @@ class _AgnoAdapter(AgentAdapter):
 
     async def call(self, input: AgentInput) -> AgentTurn:
         target = self._resolve()
-        payload: str | list[AgnoMessage]
         if self._history == "transcript":
-            payload = [AgnoMessage(role=m["role"], content=m["content"]) for m in input.messages]
+            payload = [self._message_type(role=m["role"], content=m["content"]) for m in input.messages]
             session_id = f"{input.thread_id}-{uuid.uuid4().hex[:12]}"
         else:
             payload = input.last_new_user_message_str()
@@ -179,7 +185,7 @@ class _AgnoAdapter(AgentAdapter):
             usage=Usage.of(getattr(response, "metrics", None)),
             capabilities=(
                 AdapterCapabilities(tool_requests="partial", tool_executions="complete")
-                if isinstance(response, RunOutput) and attempt == 1
+                if isinstance(response, self._run_output_type) and attempt == 1
                 else None
             ),
         )
@@ -195,6 +201,8 @@ def agno_adapter(
     **arun_kwargs: Any,
 ) -> AgentAdapter:
     """Adapter for an agno Agent, Team or Workflow.
+
+    Install ``simulhausen[agno]`` to use this adapter.
 
     ``target`` is the object itself or a lazy factory (``lambda: my_agent``
     with the import inside, so collecting tests does not build the agent).

@@ -25,8 +25,7 @@ from simulhausen.types import AgentAdapter, AgentInput, AgentTurn, Usage
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
-    from agno.models.response import ToolExecution
-
+    from simulhausen.evidence import ToolExecution
     from simulhausen.types import Message
 
 __all__ = ["haystack_adapter"]

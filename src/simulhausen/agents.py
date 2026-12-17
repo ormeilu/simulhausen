@@ -1,6 +1,6 @@
 """Helper LLM agents: the user simulator and the per-criterion judge.
 
-Both are plain agno agents with an ``output_schema``. Prompts are adapted from
+Both accept a ModelProvider or an optional Agno model. Prompts are adapted from
 LangWatch Scenario's simulator and judge (Apache-2.0, see NOTICE).
 """
 
@@ -8,35 +8,39 @@ from __future__ import annotations
 
 import logging
 import secrets
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from agno.agent import Agent
-from agno.run.agent import RunOutput
-from agno.run.base import RunStatus
-from agno.scorer.judge import JudgeScorer
 from pydantic import BaseModel, Field
 
 from simulhausen import transcript_tools
+from simulhausen._agno_backend import JudgeScorer, build_agent, run_output
 from simulhausen.config import get_config, require_model, resolve_parser_model
-from simulhausen.exceptions import SimulationStructuredOutputError
+from simulhausen.exceptions import SimulationHarnessError, SimulationStructuredOutputError
 from simulhausen.prompts import (
     JUDGE_DECISION_PROMPT,
     JUDGE_PARSER_PROMPT,
+    JUDGE_SCORE_PROMPT,
     JUDGE_VERDICT_PROMPT,
+    PARSER_PROMPT,
     PER_CRITERION_RULES,
     STRUCTURED_RETRY_NUDGE,
     TRANSCRIPT_DISCOVERY_RULES,
     TRANSCRIPT_SKELETON_INTRO,
     USER_SIMULATOR_PROMPT,
 )
+from simulhausen.providers import ModelRequest, ModelResponse, as_provider, generate
 from simulhausen.types import AgentRole, CriterionVerdict, JudgeScore
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from agno.models.base import Model
+    from agno.agent import Agent as AgnoAgent
 
+    from simulhausen.providers import Model, ModelProvider
     from simulhausen.types import Message, ScenarioState
+
+    type _Helper = AgnoAgent | _ProviderAgent
 
 __all__ = ["JudgeAgent", "JudgeVerdict", "UserSimulatorAgent", "UserTurn"]
 
@@ -46,6 +50,56 @@ logger = logging.getLogger(__name__)
 # fixes most of it (see SimulationConfig.parser_model); the retry covers what
 # remains of the nondeterminism.
 STRUCTURED_ATTEMPTS = 3
+
+
+@dataclass
+class _ProviderAgent:
+    """Keep tools and private history on the main call, even when a parser formats its answer."""
+
+    provider: ModelProvider
+    request: ModelRequest
+    parser: ModelProvider | None
+    parser_prompt: str | None
+
+    async def arun(self, prompt: str) -> ModelResponse:
+        schema = self.request.output_schema
+        if self.parser is None or schema is None:
+            return await generate(self.provider, replace(self.request, prompt=prompt))
+
+        raw = await generate(self.provider, replace(self.request, prompt=prompt, output_schema=None))
+        if not isinstance(raw.content, str) or not raw.content.strip():
+            # Nothing to extract. Let the caller retry instead of inviting a fabricated answer.
+            return ModelResponse(None, usage=raw.usage)
+        instructions = PARSER_PROMPT
+        if self.parser_prompt:
+            instructions += "\n" + self.parser_prompt
+        parsed = await generate(
+            self.parser,
+            ModelRequest(prompt=_fence("output", raw.content), instructions=instructions, output_schema=schema),
+        )
+        if raw.usage is None:
+            return parsed
+        usage = raw.usage if parsed.usage is None else raw.usage + parsed.usage
+        return replace(parsed, usage=usage)
+
+
+def Agent(*, model: Model, **options: Any) -> _Helper:
+    """Build the backend for one helper operation, including its structured retries."""
+    provider = as_provider(model)
+    parser = as_provider(options.get("parser_model"))
+    if options.get("parser_model") is not None and (provider is None) != (parser is None):
+        raise SimulationHarnessError("model and parser_model must both be ModelProviders or both be Agno models")
+    if provider is None:
+        return build_agent(model, **options)
+    request = ModelRequest(
+        prompt="",
+        instructions=options.get("instructions"),
+        output_schema=options.get("output_schema"),
+        history=tuple(options.get("additional_input", ())),
+        tools=tuple(options.get("tools", ())),
+        tool_call_limit=options.get("tool_call_limit"),
+    )
+    return _ProviderAgent(provider, request, parser, options.get("parser_model_prompt"))
 
 
 def _fence(label: str, text: str) -> str:
@@ -59,7 +113,7 @@ def _fence(label: str, text: str) -> str:
     return f"<{tag}>\n{text}\n</{tag}>"
 
 
-async def _arun_structured[T](agent: Agent, prompt: str, schema: type[T], *, scenario: str, what: str) -> T:
+async def _arun_structured[T](agent: _Helper, prompt: str, schema: type[T], *, scenario: str, what: str) -> T:
     """Run the agent and demand a schema object; retry with a format nudge if it is not one."""
     model_error: str | None = None
     for attempt in range(1, STRUCTURED_ATTEMPTS + 1):
@@ -70,7 +124,7 @@ async def _arun_structured[T](agent: Agent, prompt: str, schema: type[T], *, sce
             return content
         # agno reports a failed model call (no API key, unreachable endpoint, HTTP error) as an
         # errored run whose content is the error message: keep it for the final error.
-        model_error = str(content) if getattr(response, "status", None) == RunStatus.error else None
+        model_error = str(content) if getattr(response, "status", None) == "ERROR" else None
         logger.warning(
             "%s returned %s instead of %s (scenario %r, attempt %d/%d)",
             what,
@@ -87,8 +141,15 @@ async def _arun_structured[T](agent: Agent, prompt: str, schema: type[T], *, sce
 
 
 def _model_id(explicit: Model | None, default: Model | None) -> object:
-    """A model as it enters cache keys: by ``id``, since its repr carries client handles and addresses."""
-    return getattr(explicit or default, "id", None)
+    """Never include reprs of providers, clients or credentials in cache keys."""
+    model = explicit if explicit is not None else default
+    if (provider := as_provider(model)) is not None:
+        return {
+            "provider": f"{type(provider).__module__}.{type(provider).__qualname__}",
+            "id": provider.id,
+            "supports_tools": getattr(provider, "supports_tools", False),
+        }
+    return getattr(model, "id", None)
 
 
 def _numbered(criteria: Sequence[str]) -> str:
@@ -195,6 +256,13 @@ class JudgeVerdict(BaseModel):
     summary: str = Field(description="One or two sentences on the overall outcome")
 
 
+class _NumericGrade(BaseModel):
+    """Only the raw judgement comes from the model. The SDK applies the cut-off."""
+
+    reasoning: str = Field(description="Brief justification grounded in the criteria and dialogue")
+    score: int = Field(strict=True, ge=1, le=10, description="Overall integer grade from 1 to 10")
+
+
 class _TurnDecision(BaseModel):
     """Mid-dialogue decision: keep talking or conclude.
 
@@ -254,19 +322,20 @@ class JudgeAgent:
     reasoning. ``criteria`` may be empty when the scenario only uses inline
     ``judge(criteria=[...])`` checkpoints.
 
-    ``score_threshold`` (1-10) additionally runs agno's ``JudgeScorer`` over the
-    whole dialogue and fails the scenario below the threshold. It is opt-in so a
+    ``score_threshold`` (1-10) grades the whole dialogue and fails the
+    scenario below the threshold. It is opt-in so a
     numeric cut-off never changes results before it is calibrated.
 
     ``system_prompt`` replaces the built-in verdict prompt; the dialogue and the
     evidence are still sent as the message, fenced as untrusted data.
 
-    A dialogue over ``token_threshold`` estimated tokens (UTF-8 bytes / 4) is not
-    sent whole. The judge gets a skeleton of it (one line per message) and two
+    Providers without tool support receive the whole dialogue. With tools and
+    over ``token_threshold`` estimated tokens (UTF-8 bytes / 4), the judge
+    gets a skeleton of the dialogue (one line per message) and two
     tools, ``expand_transcript`` and ``grep_transcript``, to read what it needs
     before ruling, at most ``max_discovery_steps`` calls per run. This applies to
     the verdict and to the continue/conclude decision. ``score_threshold``
-    grading is not affected: agno's scorer always reads the whole dialogue.
+    grading always reads the whole dialogue.
     """
 
     role: AgentRole = AgentRole.JUDGE
@@ -319,7 +388,7 @@ class JudgeAgent:
         discovery: _Discovery | None = None,
         *,
         parser_prompt: str | None = None,
-    ) -> Agent:
+    ) -> _Helper:
         extra: dict[str, Any] = {}
         if discovery is not None:
             # agno's limit is soft: it answers calls past the limit with an error result and
@@ -341,12 +410,27 @@ class JudgeAgent:
         """The lookups for a dialogue over ``token_threshold``; ``None`` while it fits."""
         if transcript_tools.estimate_tokens(state.transcript()) <= self.token_threshold:
             return None
+        provider = as_provider(require_model(self._model))
+        if provider is not None and not getattr(provider, "supports_tools", False):
+            return None
         return _Discovery(state.messages)
 
     def _with_discovery_rules(self, instructions: str, discovery: _Discovery | None) -> str:
         if discovery is None:
             return instructions
         return instructions.rstrip() + "\n\n" + TRANSCRIPT_DISCOVERY_RULES.format(max_steps=self.max_discovery_steps)
+
+    @staticmethod
+    def _dialogue(state: ScenarioState, *, skeleton: bool = False) -> str:
+        """Shared evidence for numeric scores and per-criterion judgements."""
+        if skeleton:
+            shown = transcript_tools.build_transcript_skeleton(state.messages)
+            prompt = TRANSCRIPT_SKELETON_INTRO + "\n" + _fence("transcript", shown)
+        else:
+            prompt = "Dialogue:\n" + _fence("transcript", state.transcript() or "(empty)")
+        if references := state.references_text():
+            prompt += "\n\nReference material the agent saw:\n" + _fence("references", references)
+        return prompt
 
     @staticmethod
     def evidence(state: ScenarioState, additional_context: str | None = None, *, skeleton: bool = False) -> str:
@@ -362,13 +446,7 @@ class JudgeAgent:
         reads through ``expand_transcript`` and ``grep_transcript``. References
         and tool executions keep their own caps either way.
         """
-        if skeleton:
-            shown = transcript_tools.build_transcript_skeleton(state.messages)
-            prompt = TRANSCRIPT_SKELETON_INTRO + "\n" + _fence("transcript", shown)
-        else:
-            prompt = "Dialogue:\n" + _fence("transcript", state.transcript() or "(empty)")
-        if references := state.references_text():
-            prompt += "\n\nReference material the agent saw:\n" + _fence("references", references)
+        prompt = JudgeAgent._dialogue(state, skeleton=skeleton)
         if tool_evidence := state.tool_evidence_text():
             prompt += "\n\nTool executions:\n" + _fence("tools", tool_evidence)
         if additional_context:
@@ -470,14 +548,34 @@ class JudgeAgent:
         return decision.decision == "conclude"
 
     async def score(self, state: ScenarioState) -> JudgeScore | None:
-        """Grade the whole dialogue 1-10 with agno's hardened ``JudgeScorer`` (when enabled).
+        """Grade the full dialogue 1-10, using Agno's JudgeScorer for Agno models.
 
         Raises :class:`SimulationStructuredOutputError` when the scorer gets no usable grade.
         """
         if self.score_threshold is None:
             return None
+        model = require_model(self._model)
+        if as_provider(model) is not None:
+            if not self.criteria:
+                raise ValueError("score_threshold requires JudgeAgent(criteria=[...])")
+            instructions = JUDGE_SCORE_PROMPT.format(description=state.description, criteria=_numbered(self.criteria))
+            grade = await _arun_structured(
+                self._agent(instructions, _NumericGrade),
+                self._dialogue(state),
+                _NumericGrade,
+                scenario=state.name,
+                what="judge score",
+            )
+            return JudgeScore(
+                value=(grade.score - 1) / 9,
+                raw_score=grade.score,
+                threshold=self.score_threshold,
+                passed=grade.score >= self.score_threshold,
+                reasoning=grade.reasoning,
+            )
+        run = run_output(state.transcript())
         scorer = JudgeScorer(
-            model=require_model(self._model),
+            model=model,
             criteria=(
                 f"Scenario:\n{state.description}\n\n"
                 "The dialogue must satisfy all of the following criteria:\n"
@@ -489,7 +587,7 @@ class JudgeAgent:
         # agno fences both the run output and the reference answer with nonce
         # blocks, so dialogue text and RAG data cannot rewrite the judge's task.
         try:
-            score = await scorer.ascore(RunOutput(content=state.transcript()), expected=state.references_text() or None)
+            score = await scorer.ascore(run, expected=state.references_text() or None)
         except ValueError as exc:
             # agno raises a plain ValueError when the model's answer is no grade, e.g. the
             # error text its arun returns for a failed model call: the harness broke, not the agent.

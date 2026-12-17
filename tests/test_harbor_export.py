@@ -58,6 +58,27 @@ def _toml(path: Path) -> dict[str, Any]:
     return tomllib.loads(path.read_text())
 
 
+def test_scripted_task_needs_no_model_packages(tmp_path: Path) -> None:
+    example = Path(__file__).resolve().parents[1] / "examples" / "refund-once.toml"
+    [task] = export_tasks([example], ExportOptions(output_dir=tmp_path))
+    image = (task / "environment" / "Dockerfile").read_text()
+    assert f"RUN uv pip install --system --no-cache simulhausen=={__version__}\n" in image
+
+
+def test_export_selects_declared_backend_without_loading_it(scenario_file: Path, tmp_path: Path) -> None:
+    scenario_file.write_text(SCENARIOS.replace("openai:", "http-openai:"))
+    out = tmp_path / "direct"
+    export_tasks([scenario_file], ExportOptions(output_dir=out))
+    image = (out / "refund" / "environment" / "Dockerfile").read_text()
+    assert "httpx" in image and "agno" not in image and "openai" not in image
+
+    scenario_file.write_text(SCENARIOS.replace("openai:", "anthropic:"))
+    out = tmp_path / "legacy"
+    export_tasks([scenario_file], ExportOptions(output_dir=out, pip=["anthropic"]))
+    image = (out / "refund" / "environment" / "Dockerfile").read_text()
+    assert "anthropic 'agno>=3.0,<4'" in image
+
+
 def test_agent_mode_renders_a_complete_task(scenario_file: Path, tmp_path: Path) -> None:
     out = tmp_path / "tasks"
 
@@ -99,7 +120,7 @@ def test_agent_mode_renders_a_complete_task(scenario_file: Path, tmp_path: Path)
     dockerfile = (task / "environment" / "Dockerfile").read_text()
     assert "FROM python:3.12-slim\n" in dockerfile
     assert f"COPY --from={UV_IMAGE} /uv /uvx /bin/\n" in dockerfile
-    assert f"RUN uv pip install --system --no-cache simulhausen=={__version__} openai\n" in dockerfile
+    assert f"RUN uv pip install --system --no-cache simulhausen=={__version__} openai 'agno>=3.0,<4'\n" in dockerfile
     assert dockerfile.endswith("COPY scenario.json /simulhausen/scenario.json\n")
 
     test_sh = task / "tests" / "test.sh"
@@ -120,7 +141,7 @@ def test_a_git_requirement_gets_git_in_the_image(scenario_file: Path, tmp_path: 
     dockerfile = (tmp_path / "refund" / "environment" / "Dockerfile").read_text()
     git_line = dockerfile.index("apt-get install -y --no-install-recommends git")
     assert git_line < dockerfile.index("RUN uv pip install")
-    assert f"RUN uv pip install --system --no-cache '{spec}' openai\n" in dockerfile
+    assert f"RUN uv pip install --system --no-cache '{spec}' openai 'agno>=3.0,<4'\n" in dockerfile
 
 
 def test_test_sh_says_so_when_the_image_lacks_the_cli(scenario_file: Path, tmp_path: Path) -> None:
@@ -186,7 +207,8 @@ def test_verifier_mode_plays_in_the_verifier(scenario_file: Path, tmp_path: Path
         "SIMULHAUSEN_TARGET": "${SIMULHAUSEN_TARGET:-}",
     }
     dockerfile = (task / "environment" / "Dockerfile").read_text()
-    assert "RUN uv pip install --system --no-cache 'simulhausen>=0.3' 'openai>=1.0' anthropic\n" in dockerfile
+    install = "RUN uv pip install --system --no-cache 'simulhausen>=0.3' 'openai>=1.0' anthropic 'agno>=3.0,<4'\n"
+    assert install in dockerfile
     assert "COPY scenario.json" not in dockerfile
     assert (
         (task / "tests" / "test.sh")
@@ -411,4 +433,4 @@ def test_export_bakes_the_host_archive_into_the_image(
     installed_from(monkeypatch, {"url": ARCHIVE, "archive_info": {}})
     [task] = export_tasks([scenario_file], ExportOptions(output_dir=tmp_path / "tasks", ids=["greeting"]))
     dockerfile = (task / "environment" / "Dockerfile").read_text()
-    assert f"RUN uv pip install --system --no-cache 'simulhausen @ {ARCHIVE}' openai\n" in dockerfile
+    assert f"RUN uv pip install --system --no-cache 'simulhausen @ {ARCHIVE}' openai 'agno>=3.0,<4'\n" in dockerfile

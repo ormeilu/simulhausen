@@ -5,7 +5,7 @@ different processes: ``play`` talks to the agent under test in the agent phase a
 verifier's ``judge`` grades what was said. ``transcript.json`` is the hand-over between
 them, so it carries everything the judge needs to rebuild the
 :class:`~simulhausen.ScenarioState`: the messages, the tool executions and RAG references
-of every agent turn (agno's own ``ToolExecution.to_dict()`` and ``MessageReferences``
+of every agent turn (``ToolExecution.to_dict()`` and ``MessageReferences``
 shapes, so ``has_tool_call`` and the judge's evidence work as in a live run), which
 replies the script injected, where the script's checkpoints sat, and how the dialogue
 ended.
@@ -21,18 +21,17 @@ import json
 import os
 from typing import TYPE_CHECKING, Any, Final, Literal, Self, cast
 
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, NonNegativeInt, ValidationError, model_validator
 
 from simulhausen._report_locale import ReportMessages
 from simulhausen._timing_report import target_timing_lines
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.harbor.paths import TRAJECTORY_FILE, TRANSCRIPT_FILE, TRANSCRIPT_MARKDOWN_FILE
 from simulhausen.harbor.spec import WaitConditionSpec  # noqa: TC001 - Pydantic evaluates this annotation
 from simulhausen.types import AdapterCapabilities, ScenarioState, TargetCallTiming
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
     from simulhausen.types import Message
@@ -220,7 +219,7 @@ class Transcript(_Record):
         ``add_agent_message``, so tool turns and the judge's evidence match the live run.
         ``name`` and ``description`` replace the scenario text the transcript recorded (the
         judge passes its own scenario file's). Raises :class:`TranscriptError` for tool or
-        reference records agno cannot read.
+        reference records Simulhausen cannot read.
         """
         messages = self.messages if limit is None else self.messages[:limit]
         state = ScenarioState(
@@ -238,10 +237,10 @@ class Transcript(_Record):
             try:
                 tools = [ToolExecution.from_dict(tool) for tool in turn.tools] if turn else None
                 references = [MessageReferences.model_validate(ref) for ref in turn.references] if turn else None
-            except (TypeError, ValueError, KeyError, AttributeError) as exc:
+            except (TypeError, ValueError, KeyError, AttributeError):
                 raise TranscriptError(
-                    f"agent message {index} has a tool or reference record agno cannot read: {exc}"
-                ) from exc
+                    f"agent message {index} has a tool or reference record Simulhausen cannot read"
+                ) from None
             state.add_agent_message(
                 message.content, tools=tools, references=references, capabilities=turn.capabilities if turn else None
             )
@@ -368,6 +367,12 @@ def trajectory(transcript: Transcript) -> dict[str, Any]:
     ``extra``. Each step's ``extra`` holds the message index and the status of each call
     (``success``, ``error`` or ``paused``).
     """
+    return _trajectory(transcript)
+
+
+def _trajectory(
+    transcript: Transcript, *, project: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+) -> dict[str, Any]:
     turns = {turn.message_index: turn for turn in transcript.agent_turns}
     injected = set(transcript.injected)
     steps: list[dict[str, Any]] = []
@@ -416,7 +421,7 @@ def trajectory(transcript: Transcript) -> dict[str, Any]:
     document: dict[str, Any] = {"schema_version": ATIF_VERSION}
     if transcript.thread_id:
         document["session_id"] = transcript.thread_id
-    return {
+    document = {
         **document,
         "agent": agent,
         "steps": steps,
@@ -431,6 +436,16 @@ def trajectory(transcript: Transcript) -> dict[str, Any]:
             "error": transcript.error,
         },
     }
+
+    # ATIF observations are text. Filter fields while results still have their JSON structure.
+    if project is not None:
+        document = project(document)
+    for step in document["steps"]:
+        for result in step.get("observation", {}).get("results", []):
+            value = result["content"]
+            if value is not None and not isinstance(value, str):
+                result["content"] = json.dumps(value, ensure_ascii=False)
+    return document
 
 
 # -- markdown ------------------------------------------------------------------

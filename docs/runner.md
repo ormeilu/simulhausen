@@ -49,13 +49,17 @@ agent_id = "support"
 stream = false
 
 [environments.refund-test.judges.candidate]
-model = "openai:gpt-4.1-mini"
+model = "http-openai:gpt-4.1-mini"
 
 [environments.refund-test.suites.refund-code]
 command = ["uv", "run", "pytest", "tests/test_refund.py"]
 cwd = ".."
 env_passthrough = ["BILLING_TEST_URL"]
 ```
+
+Install `simulhausen[http]` in the runner for HTTP targets and direct helper models. For legacy Agno model
+strings, install `simulhausen[agno]` and the vendor SDK in each environment that plays or grades a dialogue.
+See [model providers](model-providers.md) for task image requirements.
 
 A scenario selects a target only by name:
 

@@ -3,7 +3,7 @@
 An LLM plays the user and holds a multi-turn dialogue with the agent under
 test, then an LLM judge grades the outcome criterion by criterion (passed,
 failed or inconclusive, each with its reasoning). No external services: the
-helper agents run on whatever agno model you configure.
+helper agents use a configured model provider or an optional Agno model.
 
 The agent under test is an agno agent, team or workflow (``agno_adapter``), an
 agent built with another framework and run in the test process (the
@@ -17,7 +17,7 @@ API, or any function.
         name="refund request",
         description="The user wants a refund for a duplicated charge.",
         agents=[
-            sim.agno_adapter(lambda: support_agent),
+            sim.function_adapter(support_agent),
             sim.UserSimulatorAgent(),
             sim.JudgeAgent(criteria=["The agent asks for the order number"]),
         ],
@@ -35,6 +35,7 @@ from simulhausen.adapters import agno_adapter, function_adapter
 from simulhausen.agents import JudgeAgent, JudgeVerdict, UserSimulatorAgent, UserTurn
 from simulhausen.config import SimulationConfig, configure, get_config
 from simulhausen.events import event_span, event_streams
+from simulhausen.evidence import MessageReferences, ToolExecution
 from simulhausen.evidence_export import EvidenceExportPolicy
 from simulhausen.exceptions import (
     MissingEvidence,
@@ -64,6 +65,8 @@ from simulhausen.http_adapters import (
     openai_chat_adapter,
     openai_responses_adapter,
 )
+from simulhausen.http_models import AnthropicModel, OpenAIChatModel
+from simulhausen.providers import ModelMessage, ModelProvider, ModelRequest, ModelResponse
 from simulhausen.red_team import CrescendoStrategy, GoatStrategy, RedTeamAgent, RedTeamStrategy
 from simulhausen.reporting import collector
 from simulhausen.runner import run, run_trials
@@ -108,6 +111,7 @@ __all__ = [
     "AgentRole",
     "AgentTurn",
     "AnswerReference",
+    "AnthropicModel",
     "AttemptWorld",
     "CrescendoStrategy",
     "CriterionStatus",
@@ -122,7 +126,13 @@ __all__ = [
     "JudgeScore",
     "JudgeVerdict",
     "Message",
+    "MessageReferences",
     "MissingEvidence",
+    "ModelMessage",
+    "ModelProvider",
+    "ModelRequest",
+    "ModelResponse",
+    "OpenAIChatModel",
     "RedTeamAgent",
     "RedTeamStrategy",
     "Role",
@@ -136,6 +146,7 @@ __all__ = [
     "ToolCall",
     "ToolCallStatus",
     "ToolCalls",
+    "ToolExecution",
     "TrajectoryMatch",
     "TrialsResult",
     "Usage",

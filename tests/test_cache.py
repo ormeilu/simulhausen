@@ -16,8 +16,6 @@ from typing import Any, assert_type, cast
 
 import pytest
 from agno.models.base import Model
-from agno.models.message import MessageReferences
-from agno.models.response import ToolExecution
 
 import simulhausen as sim
 from simulhausen import AgentInput, CriterionVerdict, JudgeVerdict, ScenarioState, UserTurn
@@ -30,6 +28,7 @@ from simulhausen._cache import (
     scenario_context,
 )
 from simulhausen.agents import _TurnDecision
+from simulhausen.evidence import MessageReferences, ToolExecution
 
 KEY = "suite-v1"
 

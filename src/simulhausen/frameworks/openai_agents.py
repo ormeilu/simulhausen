@@ -25,7 +25,7 @@ from simulhausen.types import AgentAdapter, AgentInput, AgentTurn, Message, Usag
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    from agno.models.response import ToolExecution
+    from simulhausen.evidence import ToolExecution
 
 __all__ = ["openai_agents_adapter"]
 

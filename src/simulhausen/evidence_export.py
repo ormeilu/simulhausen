@@ -82,6 +82,29 @@ _PAYLOADS = frozenset(
 )
 
 
+# Provider-specific fields may appear next to the standard tool fields.
+# Keep the call envelope intact even when a hidden value is e.g. false or 0.
+_TOOL_CONTROL = _PROVIDER_IDS | {
+    "tool_name",
+    "arguments",
+    "tool_args",
+    "tool_call_error",
+    "created_at",
+    "stop_after_tool_call",
+    "requires_confirmation",
+    "confirmed",
+    "requires_user_input",
+    "answered",
+    "external_execution_required",
+    "external_execution_silent",
+    "is_paused",
+}
+
+
+def _tool_payload(parent: str, member: str) -> bool:
+    return parent in {"tools", "tool_executions"} and member not in _TOOL_CONTROL
+
+
 class EvidenceExportError(ValueError):
     """The configured projection could not produce a shareable export."""
 
@@ -233,8 +256,9 @@ class _Redactor:
             if isinstance(value, dict):
                 for key, child in value.items():
                     budget.add(key, depth)
-                    omit = key in self.fields if data else self._section(key, parent) is not None
-                    walk(child, depth + 1, data or key in _PAYLOADS, selected or omit, key)
+                    payload = data or _tool_payload(parent, key)
+                    omit = key in self.fields if payload else self._section(key, parent) is not None
+                    walk(child, depth + 1, payload or key in _PAYLOADS, selected or omit, key)
             elif isinstance(value, (list, tuple)):
                 for child in value:
                     walk(child, depth + 1, data, selected, parent)
@@ -285,14 +309,15 @@ class _Redactor:
                 visible = {}
                 for member, child in value.items():
                     budget.add(member, depth)
-                    if data and (member in self.fields or self.text(member) != member):
+                    payload = data or _tool_payload(key, member)
+                    if payload and (member in self.fields or self.text(member) != member):
                         continue
                     section = None if data else self._section(member, key)
                     name = self._identifier(member) if key == "tool_status" and not data else member
                     if section and child:
                         visible[name] = {} if section == "tool_arguments" else _OMITTED
                     else:
-                        visible[name] = walk(child, depth + 1, data or member in _PAYLOADS, member)
+                        visible[name] = walk(child, depth + 1, payload or member in _PAYLOADS, member)
                 return visible
             if isinstance(value, (list, tuple)):
                 return [walk(child, depth + 1, data, key) for child in value]

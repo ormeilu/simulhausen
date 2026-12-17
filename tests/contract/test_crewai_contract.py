@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -32,6 +33,13 @@ from pydantic import BaseModel
 import simulhausen as sim
 from simulhausen import AgentInput, ScenarioState, Usage
 from simulhausen.frameworks.crewai import crewai_adapter
+
+
+@pytest.fixture(autouse=True)
+def isolated_kickoff_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """CrewAI writes each kickoff to SQLite, even with agent memory disabled."""
+    monkeypatch.setenv("CREWAI_STORAGE_DIR", str(tmp_path))
+
 
 executed: list[str] = []
 

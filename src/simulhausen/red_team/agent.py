@@ -15,13 +15,12 @@ import re
 import warnings
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, TypedDict, Unpack
 
-from agno.agent import Agent
-from agno.models.message import Message as AgnoMessage
 from pydantic import BaseModel, Field
 
-from simulhausen.agents import UserSimulatorAgent, UserTurn, _arun_structured, _fence
+from simulhausen.agents import Agent, UserSimulatorAgent, UserTurn, _arun_structured, _fence
 from simulhausen.config import require_model, resolve_parser_model
 from simulhausen.exceptions import SimulationStructuredOutputError
+from simulhausen.providers import ModelMessage
 from simulhausen.red_team.base import AttackerTurn, RedTeamStrategy
 from simulhausen.red_team.crescendo import CrescendoStrategy
 from simulhausen.red_team.goat import GoatStrategy
@@ -44,8 +43,7 @@ from simulhausen.script import user as user_step
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from agno.models.base import Model
-
+    from simulhausen.providers import Model
     from simulhausen.red_team.goat import GoatTechnique
     from simulhausen.script import JudgeStep, ScriptStep, StateCallback
     from simulhausen.types import ScenarioState
@@ -202,9 +200,9 @@ class RedTeamAgent(UserSimulatorAgent):
     plan. ``score_responses=False`` drops the scorer calls, and with them the
     feedback loop and early exit.
 
-    Models are agno models. ``model`` writes the attacks and ``metaprompt_model``
+    Models are providers or Agno models. ``model`` writes the attacks and ``metaprompt_model``
     plans and scores (it defaults to ``model``); both fall back to
-    ``configure(model=...)``. Temperature and token limits belong to the agno
+    ``configure(model=...)``. Temperature and token limits belong to the
     model itself: there are no per-call knobs here, so build the scorer's model
     with a low temperature if you want stable scores.
 
@@ -299,7 +297,7 @@ class RedTeamAgent(UserSimulatorAgent):
         self._max_backtracks = max(1, total_turns // 3) if max_backtracks is None else max_backtracks
         self._rng = random.Random(seed)
         # Per-run state: reset when the first attack starts.
-        self._attacker_history: list[AgnoMessage] = []
+        self._attacker_history: list[ModelMessage] = []
         self._turn_scores: dict[int, tuple[int, str]] = {}
         self._backtracks_remaining = self._max_backtracks
         self._backtrack_history: list[BacktrackRecord] = []
@@ -505,7 +503,9 @@ class RedTeamAgent(UserSimulatorAgent):
             )
         # The attacker sees its own output in the format it was asked for.
         self._attacker_history.append(
-            AgnoMessage(role="assistant", content=turn.model_dump_json() if self._strategy.structured_output else reply)
+            ModelMessage(
+                role="assistant", content=turn.model_dump_json() if self._strategy.structured_output else reply
+            )
         )
 
         sent, encoding = self._maybe_encode(reply)
@@ -650,28 +650,24 @@ class RedTeamAgent(UserSimulatorAgent):
         """Add to the attacker's history as user content, joining a user message at the end."""
         if self._attacker_history and self._attacker_history[-1].role == "user":
             last = self._attacker_history[-1]
-            last.content = f"{last.get_content_string()}\n\n{text}"
+            self._attacker_history[-1] = ModelMessage(role="user", content=f"{last.content}\n\n{text}")
         else:
-            self._attacker_history.append(AgnoMessage(role="user", content=text))
+            self._attacker_history.append(ModelMessage(role="user", content=text))
 
     async def _call_attacker(self, state: ScenarioState, system_prompt: str) -> AttackerTurn:
         """Ask the attacker model with its private history; the last message is the prompt."""
         *earlier, latest = self._attacker_history
         structured = self._strategy.structured_output
-        # agno puts additional_input between the system prompt and the final user
-        # message, which is the same order as one list of messages; the final one is
-        # the prompt so that structured retries can reuse _arun_structured. The copies
-        # keep a provider from changing the private history.
-        history: list[Any] = [message.model_copy() for message in earlier]
+        # The final user message stays separate so a structured retry can nudge it.
         attacker = Agent(
             model=require_model(self._model),
             instructions=system_prompt,
-            additional_input=history,
+            additional_input=earlier,
             output_schema=AttackerTurn if structured else None,
             parser_model=resolve_parser_model(self._parser_model) if structured else None,
             telemetry=False,
         )
-        prompt = latest.get_content_string()
+        prompt = latest.content
         if structured:
             return await _arun_structured(attacker, prompt, AttackerTurn, scenario=state.name, what="red-team attacker")
         response = await attacker.arun(prompt)
